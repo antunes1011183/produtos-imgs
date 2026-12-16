@@ -46,6 +46,7 @@ import json
 from io import BytesIO
 from texto_utils import reparar_mojibake
 import fundo_produto
+from tcloud import panel as tcloud_panel
 
 # Quando compilado com PyInstaller (`sys.frozen`), __file__ e o cwd herdado do processo que
 # lançou o .exe (ex.: o NSSM, ou um duplo-clique) não são confiáveis como base pra caminhos
@@ -974,11 +975,25 @@ def _descrever_acao(metodo, caminho, dados):
         (r'^/admin/auditoria/(?:separar-todas)$', 'Separou imagens suspeitas em lote'),
         (r'^/admin/imagens-pendentes/zerar$', 'Zerou as imagens pendentes'),
         (r'^/admin/enviar-resumo-diario$', 'Enviou o resumo diário de teste'),
+        (r'^/admin/tcloud/clientes$', 'TCloud: criou um cliente'),
+        (r'^/admin/tcloud/clientes/(\d+)$', 'TCloud: alterou o cliente #{0}'),
+        (r'^/admin/tcloud/clientes/(\d+)/lojas$', 'TCloud: criou uma loja no cliente #{0}'),
+        (r'^/admin/tcloud/clientes/(\d+)/usuarios$', 'TCloud: criou um usuário no cliente #{0}'),
+        (r'^/admin/tcloud/usuarios/(\d+)/convite$', 'TCloud: gerou link de senha do usuário #{0}'),
+        (r'^/admin/tcloud/lojas/(\d+)$', 'TCloud: alterou a loja #{0}'),
+        (r'^/admin/tcloud/lojas/(\d+)/versoes/(\d+)/(confirmar|descartar|restaurar)$',
+         'TCloud: loja #{0}, versão {1}: {2}'),
+        (r'^/admin/tcloud/lojas/(\d+)/credencial-terminal$', 'TCloud: criou a credencial de terminal da loja #{0}'),
+        (r'^/admin/tcloud/programas/(\d+)/revogar$', 'TCloud: revogou o programa #{0}'),
     )
     for padrao, modelo in tabela:
         m = re.match(padrao, caminho)
         if m:
-            return modelo.format(*m.groups())
+            texto = modelo.format(*m.groups())
+            # Bloquear um cliente ou loja deixa as lojas sem preço: o log diz qual dos dois foi feito.
+            if caminho.startswith('/admin/tcloud/') and isinstance(dados, dict) and isinstance(dados.get('ativo'), bool):
+                texto += ' → ativou' if dados['ativo'] else ' → bloqueou'
+            return texto
     if caminho == '/admin/artes/upload-lote':
         return f"Enviou {len(request.files.getlist('files'))} arte(s) em lote"
     return f'{metodo} {caminho}'
@@ -8031,6 +8046,11 @@ def _iniciar_agendador_atualizacao():
             time.sleep(INTERVALO_SEGUNDOS)
 
     threading.Thread(target=_loop, daemon=True).start()
+
+
+# Mupa TCloud: só as rotas do painel (/admin/tcloud). A API das lojas é outro processo (tcloud_server.py).
+app.register_blueprint(tcloud_panel.criar_blueprint(
+    os.path.join(BASE_DIR, 'instance', 'tcloud'), BASE_DIR, os.getenv('TCLOUD_URL', 'https://tcloud.mupa.app')))
 
 
 if __name__ == '__main__':
