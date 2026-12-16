@@ -5,11 +5,11 @@ arquivo do mesmo jeito. Preços saem em centavos.
 """
 import re
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal
 
 # Linhas de cotação de moeda que o ERP põe no mesmo arquivo: não são produto.
 COTACOES = {"999998", "999999"}
-PRECO_MAXIMO = Decimal("999999.99")
+PRECO_MAXIMO = 999999.99
 
 
 @dataclass(frozen=True)
@@ -54,12 +54,13 @@ def parse_money(texto: str) -> int | None:
         if len(partes) > 2 or (len(partes[-1]) == 3 and len(partes[0]) <= 3):
             s = "".join(partes)
     try:
-        valor = Decimal(s)
-    except InvalidOperation:
+        valor = float(s)
+    except ValueError:
         return None
     if valor > PRECO_MAXIMO:
         return None
-    return int((valor * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    # Arredonda o número binário, como o Math.round(n * 100) do programa da loja: "1,005" dá 100.
+    return int(Decimal(valor * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
 def ler(dados: bytes) -> Leitura:

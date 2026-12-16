@@ -10,10 +10,12 @@ AMOSTRA = r"C:\Users\rdpadmin\Documents\PRICETAB.txt"
 class DinheiroTest(unittest.TestCase):
     def test_dinheiro(self):
         for txt, esperado in [("8,49", 849), ("8.49", 849), ("R$ 1.234,56", 123456), ("1,234.56", 123456),
-                              ("1.299", 129900), ("12", 1200), ("0,01", 1), ("", None), ("abc", None)]:
+                              ("1.299", 129900), ("12", 1200), ("0,01", 1), ("", None), ("abc", None),
+                              # como o programa da loja: arredonda o número binário (1,005 * 100 = 100,4999...)
+                              ("1,005", 100), ("8,575", 857)]:
             self.assertEqual(parse_money(txt), esperado, txt)
 
-    def test_arredonda_meio_centavo_para_cima(self):
+    def test_meio_centavo_exato_sobe(self):
         self.assertEqual(parse_money("0,125"), 13)
         self.assertEqual(parse_money("2,345"), 235)
 
