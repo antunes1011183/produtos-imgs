@@ -43,7 +43,8 @@ _CAMPOS = "SELECT codigo, descricao, preco, promo, clube, atualizado_em FROM pro
 
 
 class BaseDiferente(Exception):
-    """As mudanças partem de uma versão que não é a atual: o programa manda o arquivo inteiro."""
+    """As mudanças não podem ser usadas (a base não é a versão atual, ou há uma retida):
+    o programa manda o arquivo inteiro."""
 
     def __init__(self, versao_atual: int):
         super().__init__(f"A versão atual é {versao_atual}.")
@@ -57,7 +58,7 @@ class VersaoInvalida(Exception):
 @dataclass
 class Resultado:
     estado: str  # aplicada, retida, recusada ou igual
-    versao: int | None  # a criada (ou a já existente); None quando o envio é recusado
+    versao: int  # a criada ou a já existente; a recusada só guarda as linhas recusadas
     versao_atual: int
     total: int  # produtos na tabela enviada
     novos: int
@@ -114,23 +115,29 @@ class Precos:
         leitura = pricefile.ler(dados)  # fora da transação: não segura a trava
         nova = _tabela(leitura.itens)
         with self._conectar(escrever=True) as con:
-            return self._receber(con, loja_id, _atual(con, loja_id), nova, leitura.recusadas, agora)
+            return self._receber(con, loja_id, _atual(con, loja_id), nova, leitura.recusadas, agora,
+                                 arquivo_inteiro=True)
 
     def aplicar_mudancas(self, loja_id: int, base: int, linhas: list[str], removidos: list[str],
                          agora=None) -> Resultado:
         leitura = pricefile.ler_linhas(linhas)
         with self._conectar(escrever=True) as con:
             versao_atual = _versao_atual(con, loja_id)
-            if base != versao_atual:
+            # Com uma retida, o arquivo da loja já não parte da tabela atual: só as mudanças a
+            # deixariam misturada.
+            if base != versao_atual or _retida(con, loja_id):
                 raise BaseDiferente(versao_atual)
             atual = _atual(con, loja_id)
             nova = dict(atual)
-            for codigo in removidos:
+            # Linha inválida tira o produto, como no arquivo inteiro. As válidas entram depois:
+            # código repetido fica com a última válida.
+            invalidos = [r.conteudo.split("|")[0] for r in leitura.recusadas]
+            for codigo in removidos + invalidos:
                 nova.pop(re.sub(r"\s+", "", codigo), None)
             nova.update(_tabela(leitura.itens))
-            return self._receber(con, loja_id, atual, nova, leitura.recusadas, agora)
+            return self._receber(con, loja_id, atual, nova, leitura.recusadas, agora, arquivo_inteiro=False)
 
-    def _receber(self, con, loja_id, atual, nova, recusadas, agora) -> Resultado:
+    def _receber(self, con, loja_id, atual, nova, recusadas, agora, arquivo_inteiro) -> Resultado:
         """Decide o que fazer com a tabela recebida. Roda dentro da transação do chamador."""
         agora = time.time() if agora is None else agora
         versao_atual = _versao_atual(con, loja_id)
@@ -141,10 +148,13 @@ class Precos:
                              len(novos), len(alterados), len(removidos), len(recusadas), motivo)
 
         if not nova:
-            return Resultado("recusada", None, versao_atual, 0, 0, 0, 0, len(recusadas),
-                             "Nenhum produto válido no arquivo.")
+            motivo = ("Nenhum produto válido no arquivo." if arquivo_inteiro
+                      else "As mudanças deixariam a tabela sem nenhum produto.")
+            return Resultado("recusada", _registrar_recusa(con, loja_id, recusadas, agora), versao_atual,
+                             0, 0, 0, 0, len(recusadas), motivo)
         if nova == atual:
             _descartar_retida(con, loja_id)  # o ERP desfez a mudança
+            _listar_recusadas(con, loja_id, versao_atual, recusadas, trocar=arquivo_inteiro)
             return resultado("igual", versao_atual)
 
         # Só descrição não conta para a retenção.
@@ -162,13 +172,13 @@ class Precos:
             repetida = con.execute("SELECT id FROM versoes WHERE loja_id = ? AND estado = 'retida' AND hash = ?",
                                    (loja_id, resumo)).fetchone()
             if repetida:
+                _listar_recusadas(con, loja_id, repetida["id"], recusadas)
                 return resultado("retida", repetida["id"], motivo)
 
         _descartar_retida(con, loja_id)
         versao = _criar_versao(con, loja_id, estado, agora, conteudo, resumo, len(nova), len(novos),
                                len(alterados), len(removidos), len(recusadas))
-        con.executemany("INSERT INTO recusadas (versao, linha, conteudo, motivo) VALUES (?, ?, ?, ?)",
-                        [(versao, r.linha, r.conteudo, r.motivo) for r in recusadas])
+        _listar_recusadas(con, loja_id, versao, recusadas)
         if not motivo:
             self._gravar_tabela(con, loja_id, atual, nova, agora)
         return resultado(estado, versao, motivo)
@@ -237,8 +247,8 @@ class Precos:
             return _versao_atual(con, loja_id)
 
     def retida(self, loja_id: int) -> int | None:
-        linhas = self._ler("SELECT id FROM versoes WHERE loja_id = ? AND estado = 'retida'", loja_id)
-        return linhas[0]["id"] if linhas else None
+        with self._conectar() as con:
+            return _retida(con, loja_id)
 
     def versoes(self, loja_id: int, limite=20) -> list[dict]:
         """Da mais nova para a mais antiga."""
@@ -316,13 +326,51 @@ def _versao_atual(con, loja_id) -> int:
                        (loja_id,)).fetchone()[0]
 
 
+def _retida(con, loja_id) -> int | None:
+    linha = con.execute("SELECT id FROM versoes WHERE loja_id = ? AND estado = 'retida'", (loja_id,)).fetchone()
+    return linha["id"] if linha else None
+
+
 def _criar_versao(con, loja_id, estado, agora, conteudo, resumo, total, novos, alterados, removidos,
                   recusadas) -> int:
     return con.execute(
         "INSERT INTO versoes (loja_id, estado, criada_em, total, novos, alterados, removidos, recusadas,"
         " hash, tabela) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (loja_id, estado, agora, total, novos, alterados, removidos, recusadas, resumo,
-         zlib.compress(conteudo))).lastrowid
+         None if conteudo is None else zlib.compress(conteudo))).lastrowid
+
+
+def _listar_recusadas(con, loja_id, versao, recusadas, trocar=True):
+    """Grava as linhas recusadas na versão. O arquivo inteiro troca a lista; as mudanças (`trocar`
+    falso) só acrescentam o que ainda não estava nela, porque não trazem o resto do arquivo."""
+    if trocar:
+        con.execute("DELETE FROM recusadas WHERE versao = ?", (versao,))
+    else:
+        listadas = {tuple(r) for r in con.execute("SELECT conteudo, motivo FROM recusadas WHERE versao = ?",
+                                                  (versao,))}
+        recusadas = [r for r in recusadas if (r.conteudo, r.motivo) not in listadas]
+    con.executemany("INSERT INTO recusadas (versao, linha, conteudo, motivo) VALUES (?, ?, ?, ?)",
+                    [(versao, r.linha, r.conteudo, r.motivo) for r in recusadas])
+    con.execute("UPDATE versoes SET recusadas = (SELECT COUNT(*) FROM recusadas WHERE versao = ?)"
+                " WHERE loja_id = ? AND id = ?", (versao, loja_id, versao))
+
+
+def _registrar_recusa(con, loja_id, recusadas, agora) -> int:
+    """Envio que não vira tabela: fica registrado só com as linhas recusadas."""
+    linhas = json.dumps([(r.linha, r.conteudo, r.motivo) for r in recusadas])
+    resumo = hashlib.sha256(linhas.encode()).hexdigest()
+    ultima = con.execute("SELECT id, estado, hash FROM versoes WHERE loja_id = ? ORDER BY id DESC LIMIT 1",
+                         (loja_id,)).fetchone()
+    if ultima and ultima["estado"] == "recusada" and ultima["hash"] == resumo:
+        return ultima["id"]  # reenvio: a resposta se perdeu
+    versao = _criar_versao(con, loja_id, "recusada", agora, None, resumo, 0, 0, 0, 0, len(recusadas))
+    _listar_recusadas(con, loja_id, versao, recusadas)
+    # A poda normal só roda quando algo é aplicado: um arquivo quebrado não pode encher o disco.
+    antigas = "SELECT id FROM versoes WHERE loja_id = ? AND estado = 'recusada' ORDER BY id DESC LIMIT -1 OFFSET ?"
+    args = (loja_id, VERSOES_GUARDADAS)
+    con.execute(f"DELETE FROM recusadas WHERE versao IN ({antigas})", args)
+    con.execute(f"DELETE FROM versoes WHERE id IN ({antigas})", args)
+    return versao
 
 
 def _tabela_guardada(con, loja_id, versao, estado) -> dict:

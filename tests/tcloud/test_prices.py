@@ -83,9 +83,55 @@ class EnvioTest(Base):
         self.p.aplicar_arquivo(1, arq(10))
         for dados in (b"lixo\n", b"", b"1|SEM PRECO|abc|\n"):
             r = self.p.aplicar_arquivo(1, dados)
-            self.assertEqual((r.estado, r.versao, r.versao_atual, r.total), ("recusada", None, 1, 0), dados)
-            self.assertTrue(r.motivo)
-        self.assertEqual((len(self.p.codigos(1)), len(self.p.versoes(1))), (10, 1))
+            self.assertEqual((r.estado, r.versao_atual, r.total), ("recusada", 1, 0), dados)
+            self.assertIn("arquivo", r.motivo)
+        self.assertEqual((self.p.versao_atual(1), len(self.p.codigos(1))), (1, 10))
+
+    def test_envio_recusado_guarda_as_linhas(self):
+        self.p.aplicar_arquivo(1, arq(100))
+        retida = self.p.aplicar_arquivo(1, arq(10)).versao
+        r = self.p.aplicar_arquivo(1, b"1|SEM PRECO|abc|\n2||1,00|\n")
+        linha = self.p.versoes(1)[0]
+        self.assertEqual((linha["versao"], linha["estado"], linha["total"], linha["recusadas"]),
+                         (r.versao, "recusada", 0, 2))
+        self.assertEqual([x["motivo"] for x in self.p.recusadas(r.versao)], ["preço inválido", "sem descrição"])
+        self.assertEqual((self.p.versao_atual(1), self.p.retida(1), r.recusadas), (1, retida, 2))
+        for decidir in (self.p.confirmar, self.p.descartar, self.p.restaurar):
+            with self.assertRaises(VersaoInvalida):
+                decidir(1, r.versao)
+        self.p.confirmar(1, retida)  # a recusada não atrapalha a que estava esperando
+        self.assertEqual(self.p.versao_atual(1), retida)
+
+    def test_primeiro_envio_recusado(self):
+        r = self.p.aplicar_arquivo(1, b"1|SEM PRECO|abc|\n")
+        self.assertEqual((r.estado, r.versao_atual, self.p.versao_atual(1)), ("recusada", 0, 0))
+        self.assertEqual(len(self.p.recusadas(r.versao)), 1)
+
+    def test_reenvio_do_recusado_nao_cria_outra_versao_e_guarda_so_dez(self):
+        r = self.p.aplicar_arquivo(1, b"1|A|x|\n")
+        self.assertEqual(self.p.aplicar_arquivo(1, b"1|A|x|\n"), r)
+        self.assertEqual(len(self.p.versoes(1)), 1)
+        versoes = [r.versao] + [self.p.aplicar_arquivo(1, f"{i}|A|x|\n".encode()).versao for i in range(2, 13)]
+        self.assertEqual([v["versao"] for v in self.p.versoes(1, limite=100)], versoes[:1:-1])
+        self.assertEqual(self.p.recusadas(versoes[0]), [])
+        self.assertEqual(self.banco("SELECT COUNT(*) FROM recusadas"), [(10,)])
+
+    def test_envio_igual_troca_a_lista_de_recusadas(self):
+        v = self.p.aplicar_arquivo(1, arq(10) + b"90||1,00|\n").versao
+        r = self.p.aplicar_arquivo(1, arq(10) + b"91|X|abc|\n92||1,00|\n")
+        self.assertEqual((r.estado, r.versao, r.recusadas), ("igual", v, 2))
+        self.assertEqual([x["linha"] for x in self.p.recusadas(v)], [11, 12])
+        self.assertEqual(self.p.versoes(1)[0]["recusadas"], 2)
+        self.p.aplicar_arquivo(1, arq(10))  # o ERP corrigiu
+        self.assertEqual((self.p.recusadas(v), self.p.versoes(1)[0]["recusadas"]), ([], 0))
+
+    def test_reenvio_da_retida_troca_a_lista_de_recusadas(self):
+        self.p.aplicar_arquivo(1, arq(100))
+        v = self.p.aplicar_arquivo(1, arq(10) + b"91|X|abc|\n").versao
+        r = self.p.aplicar_arquivo(1, arq(10) + b"92||1,00|\n93||1,00|\n")
+        self.assertEqual((r.estado, r.versao, r.recusadas), ("retida", v, 2))
+        self.assertEqual([x["conteudo"] for x in self.p.recusadas(v)], ["92||1,00|", "93||1,00|"])
+        self.assertEqual(self.p.versoes(1)[0]["recusadas"], 2)
 
     def test_envio_bom_descarta_a_retida(self):
         self.p.aplicar_arquivo(1, arq(100))
@@ -160,25 +206,69 @@ class MudancasTest(Base):
         self.assertEqual((r.estado, r.removidos, r.alterados), ("aplicada", 1, 1))
         self.assertEqual(sorted(self.p.codigos(1)), ["007", "8", "9"])
 
-    def test_linha_recusada_e_listada_e_nao_muda_o_produto(self):
+    def test_linha_recusada_tira_o_produto_como_no_arquivo_inteiro(self):
         self.p.aplicar_arquivo(1, arq(10))
-        r = self.p.aplicar_mudancas(1, 1, ["3|X|abc|", "11|NOVO|1,00|"], [])
-        self.assertEqual((r.estado, r.novos, r.recusadas), ("aplicada", 1, 1))
+        r = self.p.aplicar_mudancas(1, 1, ["  3 |X|abc|"], [])
+        self.assertEqual((r.estado, r.removidos, r.recusadas, r.total), ("aplicada", 1, 1, 9))
+        self.assertIsNone(self.p.consultar(1, "3"))
         self.assertEqual(self.p.recusadas(r.versao)[0]["linha"], 1)
-        self.assertEqual(self.p.consultar(1, "3")["descricao"], "PRODUTO 3")
+        inteiro = arq(2) + b"3|X|abc|\n" + arq(7, inicio=4)
+        self.assertEqual(self.p.aplicar_arquivo(1, inteiro).estado, "igual")
+
+    def test_linhas_recusadas_contam_para_os_30_por_cento(self):
+        self.p.aplicar_arquivo(1, arq(10))
+        r = self.p.aplicar_mudancas(1, 1, [f"{i}|X|abc|" for i in range(1, 5)], [])
+        self.assertEqual((r.estado, r.removidos, r.versao_atual), ("retida", 4, 1))
+        self.assertEqual(len(self.p.codigos(1)), 10)
+
+    def test_codigo_repetido_nas_mudancas_fica_com_a_ultima_linha_valida(self):
+        casos = {"valida depois invalida": (["3|UM|1,00|", "3|X|abc|"], "UM"),
+                 "invalida depois valida": (["3|X|abc|", "3|DOIS|1,00|"], "DOIS"),
+                 "valida depois valida": (["3|UM|1,00|", "3|DOIS|1,00|"], "DOIS")}
+        for loja, (caso, (linhas, esperada)) in enumerate(casos.items(), start=1):
+            with self.subTest(caso):
+                base = self.p.aplicar_arquivo(loja, arq(10)).versao
+                r = self.p.aplicar_mudancas(loja, base, linhas, ["3"])
+                self.assertEqual((r.estado, r.removidos, r.recusadas), ("aplicada", 0, 1))
+                self.assertEqual(self.p.consultar(loja, "3")["descricao"], esperada)
 
     def test_mudancas_grandes_ficam_retidas_e_o_reenvio_nao_duplica(self):
         self.p.aplicar_arquivo(1, arq(10))
         r = self.p.aplicar_mudancas(1, 1, [], ["1", "2", "3", "4"])
         self.assertEqual((r.estado, r.versao_atual, r.total), ("retida", 1, 6))
-        self.assertEqual(self.p.aplicar_mudancas(1, 1, [], ["1", "2", "3", "4"]), r)
+        with self.assertRaises(BaseDiferente):  # a resposta se perdeu: o programa manda o arquivo inteiro
+            self.p.aplicar_mudancas(1, 1, [], ["1", "2", "3", "4"])
+        self.assertEqual(self.p.aplicar_arquivo(1, arq(6, inicio=5)).versao, r.versao)
         self.assertEqual(len(self.p.versoes(1)), 2)
+
+    def test_mudancas_com_versao_retida_pedem_o_arquivo_inteiro(self):
+        self.p.aplicar_arquivo(1, arq(10))
+        retida = self.p.aplicar_arquivo(1, arq(5)).versao
+        with self.assertRaises(BaseDiferente) as erro:
+            self.p.aplicar_mudancas(1, 1, ["1|NOVO|1,00|"], [])
+        self.assertEqual(erro.exception.versao_atual, 1)
+        self.assertEqual((self.p.retida(1), len(self.p.versoes(1))), (retida, 2))
+        self.assertEqual(self.p.consultar(1, "1")["descricao"], "PRODUTO 1")
+        self.p.descartar(1, retida)
+        self.assertEqual(self.p.aplicar_mudancas(1, 1, ["1|NOVO|1,00|"], []).estado, "aplicada")
 
     def test_mudancas_que_esvaziam_a_tabela_sao_recusadas(self):
         self.p.aplicar_arquivo(1, arq(2))
-        r = self.p.aplicar_mudancas(1, 1, [], ["1", "2"])
-        self.assertEqual((r.estado, r.versao_atual), ("recusada", 1))
-        self.assertEqual(len(self.p.codigos(1)), 2)
+        r = self.p.aplicar_mudancas(1, 1, ["1|X|abc|"], ["2"])
+        self.assertEqual((r.estado, r.versao_atual, r.recusadas), ("recusada", 1, 1))
+        self.assertNotIn("arquivo", r.motivo)
+        self.assertEqual(self.p.versoes(1)[0]["estado"], "recusada")
+        self.assertEqual(self.p.recusadas(r.versao)[0]["conteudo"], "1|X|abc|")
+        self.assertEqual((self.p.versao_atual(1), len(self.p.codigos(1))), (1, 2))
+
+    def test_mudanca_sem_efeito_soma_as_recusadas_na_versao_atual(self):
+        v = self.p.aplicar_arquivo(1, arq(10) + b"90||1,00|\n").versao
+        for _ in range(2):  # o reenvio não repete a linha
+            r = self.p.aplicar_mudancas(1, v, ["91|X|abc|"], [])
+            self.assertEqual((r.estado, r.versao, r.recusadas), ("igual", v, 1))
+        self.p.aplicar_mudancas(1, v, [], [])  # sem linhas, a lista fica como está
+        self.assertEqual([x["conteudo"] for x in self.p.recusadas(v)], ["91|X|abc|", "90||1,00|"])
+        self.assertEqual(self.p.versoes(1)[0]["recusadas"], 2)
 
 
 class DecisaoTest(Base):
