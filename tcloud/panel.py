@@ -25,7 +25,10 @@ class Falha(Exception):
 # Entrada
 
 def _corpo() -> dict:
-    corpo = request.get_json(silent=True)
+    try:
+        corpo = request.get_json(silent=True)
+    except RecursionError:  # JSON aninhado demais: o `silent` não cobre
+        corpo = None
     if not isinstance(corpo, dict):
         raise Falha(400, "O corpo precisa ser um objeto JSON.")
     return corpo

@@ -153,8 +153,8 @@ class CadastroTest(Base):
         self.assertEqual(self.c.usuarios(cli), [])
 
     def test_corpo_que_nao_e_objeto(self):
-        for dados in (b"", b"[1]", b"{", b'"nome"'):
-            with self.subTest(dados=dados):
+        for dados in (b"", b"[1]", b"{", b'"nome"', b"[" * 200_000):
+            with self.subTest(dados=dados[:20]):
                 self.erro(400, "POST", "/clientes", data=dados, content_type="application/json")
         self.assertEqual(self.c.clientes(), [])
 
