@@ -9,14 +9,16 @@ import threading
 import time
 import zlib
 from dataclasses import asdict
+from datetime import timedelta
 from functools import wraps
 from types import SimpleNamespace
 
 from flask import Blueprint, Flask, current_app, g, jsonify, render_template_string, request
-from flask_jwt_extended import JWTManager
+from flask_jwt_extended import JWTManager, create_access_token
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+from . import catalog
 from .control import Controle, ErroSenha
 from .pricefile import ArquivoGrande
 from .prices import BaseDiferente, Precos
@@ -28,6 +30,8 @@ MARGEM_COMPACTADO = 1024 * 1024  # gzip de dado que não comprime fica um pouco 
 LIMITE_PEQUENO = 64 * 1024  # as demais rotas, inclusive as que não pedem credencial
 BLOCO = 64 * 1024
 TENTATIVAS_POR_MINUTO = 10
+FALHAS_DE_TERMINAL_POR_MINUTO = 30
+VALIDADE_IMAGEM = timedelta(hours=1)
 MAX_MAQUINA = 100
 MAX_VERSAO = 50
 MAX_ERRO = 500
@@ -51,6 +55,10 @@ def _grande() -> Falha:
 
 def _bloqueado() -> Falha:
     return Falha(403, "cliente_bloqueado", "Acesso bloqueado. Fale com a Mupa.")
+
+
+def _muitas_tentativas() -> Falha:
+    return Falha(429, "muitas_tentativas", "Muitas tentativas. Aguarde um minuto.")
 
 
 class Tentativas:
@@ -88,7 +96,9 @@ def _tcloud() -> SimpleNamespace:
 
 # Quem está chamando
 
-def _exigir(rota, busca: str):
+def _exigir(rota, busca: str, falhas: str | None = None):
+    """`falhas` é o limite por IP das credenciais erradas. Credencial certa passa sempre: os
+    terminais de uma loja saem pelo mesmo IP, e um mal configurado não pode parar os outros."""
     @wraps(rota)
     def protegida(*args, **kwargs):
         tipo, _, segredo = request.headers.get("Authorization", "").partition(" ")
@@ -96,6 +106,8 @@ def _exigir(rota, busca: str):
         if tipo.lower() == "bearer":
             acesso = getattr(_tcloud().controle, busca)(segredo.strip())
         if acesso is None:
+            if falhas and not getattr(_tcloud(), falhas).reservar(request.remote_addr or "?"):
+                raise _muitas_tentativas()
             raise Falha(401, "nao_autorizado", "Credencial inválida.")
         if acesso.bloqueado:
             raise _bloqueado()
@@ -110,7 +122,7 @@ def exige_programa(rota):
 
 
 def exige_terminal(rota):
-    return _exigir(rota, "terminal_por_credencial")
+    return _exigir(rota, "terminal_por_credencial", falhas="falhas_de_terminal")
 
 
 # Entrada: nada que venha de fora é usado sem conferir o tipo
@@ -216,7 +228,7 @@ def entrar():
     email, senha = _texto(corpo, "email"), _texto(corpo, "senha")
     tcloud, ip = _tcloud(), request.remote_addr or "?"
     if not tcloud.tentativas.reservar(ip):
-        raise Falha(429, "muitas_tentativas", "Muitas tentativas. Aguarde um minuto.")
+        raise _muitas_tentativas()
     usuario = tcloud.controle.autenticar(email, senha)
     if usuario is None:
         raise Falha(401, "nao_autorizado", "E-mail ou senha inválidos.")
@@ -292,6 +304,36 @@ def sinal():
     _tcloud().controle.registrar_sinal(g.acesso.id, versao, modificado, erro, agora=_tcloud().agora())
     precos = _precos()
     return jsonify(versao_atual=precos.versao_atual(g.acesso.loja_id), retida=precos.retida(g.acesso.loja_id))
+
+
+# Terminal de preço
+
+@rotas.route("/preco/<codigo>")
+@exige_terminal
+def preco(codigo):
+    tcloud, loja_id = _tcloud(), g.acesso.loja_id
+    produto = _precos().consultar(loja_id, codigo)
+    if produto is None:
+        return jsonify(encontrado=False)
+    exibir = produto["preco"] > 1  # R$ 0,01 ou zero: o produto existe, o preço não vai para a tela
+    # Pelo código do ERP, não pelo digitado: "00000017" é um EAN válido, o interno "17" não.
+    foto, arte = catalog.imagens(tcloud.base_dir, produto["codigo"], request.args.get("orientacao"))
+    token = None
+    if foto or arte:  # o mesmo token de terminal que o Mupa Brain já aceita nas imagens
+        token = create_access_token(identity=f"tcloud-loja-{loja_id}", additional_claims={"tipo": "terminal"},
+                                    expires_delta=VALIDADE_IMAGEM)
+
+    def reais(centavos):
+        return centavos / 100 if exibir and centavos is not None else None
+
+    def url(caminho):
+        return f"{tcloud.imagens_base}/{caminho}?token={token}" if caminho else None
+
+    return jsonify(
+        encontrado=True, codigo=produto["codigo"], descricao=produto["descricao"],
+        preco=reais(produto["preco"]), preco_promocional=reais(produto["promo"]),
+        preco_clube=reais(produto["clube"]), exibir_preco=exibir, foto_url=url(foto), arte_url=url(arte),
+        atualizado_em=produto["atualizado_em"])
 
 
 # Senha do usuário do cliente: fica aqui para só trafegar em HTTPS
@@ -382,7 +424,8 @@ def create_app(data_dir: str, base_dir: str, jwt_secret: str, imagens_base: str,
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
     app.extensions["tcloud"] = SimpleNamespace(
         controle=Controle(data_dir), data_dir=data_dir, base_dir=base_dir, imagens_base=imagens_base,
-        agora=agora, tentativas=Tentativas(TENTATIVAS_POR_MINUTO, agora))
+        agora=agora, tentativas=Tentativas(TENTATIVAS_POR_MINUTO, agora),
+        falhas_de_terminal=Tentativas(FALHAS_DE_TERMINAL_POR_MINUTO, agora))
     app.register_blueprint(rotas, url_prefix="/tcloud/v1")
     app.register_error_handler(Falha, _responder_falha)
     for grande_demais in (RequestEntityTooLarge, ArquivoGrande):
