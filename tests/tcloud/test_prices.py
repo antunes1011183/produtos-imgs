@@ -5,6 +5,7 @@ import threading
 import unittest
 from unittest import mock
 
+from tcloud.pricefile import ArquivoGrande
 from tcloud.prices import BaseDiferente, Precos, Resultado, VersaoInvalida
 
 DIA = 86400
@@ -402,6 +403,60 @@ class SimultaneoTest(unittest.TestCase):
             self.assertEqual(sorted(r.estado for r in resultados), ["aplicada", "igual"])
             p = Precos(d, 1)
             self.assertEqual((p.versao_atual(1), len(p.versoes(1)), len(p.codigos(1))), (1, 1, 5000))
+
+
+class LimitesTest(Base):
+    @staticmethod
+    def ruins(n):
+        return [f"{i}|RUIM|abc|" for i in range(100_000, 100_000 + n)]
+
+    def arquivo_ruim(self, n):
+        return "".join(f"{linha}\n" for linha in self.ruins(n)).encode()
+
+    def contagem(self, versao):
+        """(recusadas contadas na versão mais nova, linhas guardadas para `versao`)"""
+        return self.p.versoes(1)[0]["recusadas"], len(self.p.recusadas(versao, limite=5000))
+
+    def test_guarda_mil_recusadas_e_conta_todas(self):
+        r = self.p.aplicar_arquivo(1, arq(10) + self.arquivo_ruim(1500))
+        self.assertEqual((r.estado, r.recusadas), ("aplicada", 1500))
+        self.assertEqual(self.contagem(r.versao), (1500, 1000))
+        self.assertEqual(self.p.recusadas(r.versao, limite=5000)[-1]["linha"], 1010)  # as primeiras mil
+        r = self.p.aplicar_arquivo(1, arq(10) + self.arquivo_ruim(1200))  # igual: troca a lista
+        self.assertEqual((r.estado, self.contagem(r.versao)), ("igual", (1200, 1000)))
+
+    def test_envio_sem_nenhum_produto_tambem_limita(self):
+        r = self.p.aplicar_arquivo(1, self.arquivo_ruim(1500))
+        self.assertEqual((r.estado, r.recusadas), ("recusada", 1500))
+        self.assertEqual(self.contagem(r.versao), (1500, 1000))
+
+    def test_recusada_alem_da_milesima_ainda_tira_o_produto(self):
+        v = self.p.aplicar_arquivo(1, arq(10_000)).versao
+        r = self.p.aplicar_mudancas(1, v, [f"{i}|RUIM|abc|" for i in range(1, 1501)], [])
+        self.assertEqual((r.estado, r.removidos, r.recusadas, r.total), ("aplicada", 1500, 1500, 8500))
+        self.assertIsNone(self.p.consultar(1, "1500"))
+        self.assertEqual(self.contagem(r.versao), (1500, 1000))
+
+    def test_codigo_maior_que_o_conteudo_guardado_ainda_e_tirado(self):
+        codigo = "7" * 300
+        v = self.p.aplicar_arquivo(1, arq(10) + f"{codigo}|LONGO|1,00|\n".encode()).versao
+        r = self.p.aplicar_mudancas(1, v, [f"{codigo}|LONGO|abc|"], [])
+        self.assertEqual((r.removidos, self.p.consultar(1, codigo)), (1, None))
+
+    def test_mudancas_sem_efeito_com_mais_de_mil_recusadas(self):
+        v = self.p.aplicar_arquivo(1, arq(10)).versao
+        for _ in range(2):  # o reenvio não pode contar de novo
+            r = self.p.aplicar_mudancas(1, v, self.ruins(1500), [])
+            self.assertEqual((r.estado, r.recusadas), ("igual", 1500))
+            self.assertEqual(self.contagem(v), (1500, 1000))
+
+    def test_mudancas_demais(self):
+        v = self.p.aplicar_arquivo(1, arq(10)).versao
+        for linhas, removidos in (([""] * 500_001, []), ([""] * 250_000, ["1"] * 250_001)):
+            with self.assertRaises(ArquivoGrande):
+                self.p.aplicar_mudancas(1, v, linhas, removidos)
+        self.assertEqual((len(self.p.codigos(1)), len(self.p.versoes(1))), (10, 1))
+        self.assertEqual(self.p.aplicar_mudancas(1, v, [""] * 499_999, ["1"]).removidos, 1)
 
 
 if __name__ == "__main__":

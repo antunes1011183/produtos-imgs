@@ -294,6 +294,32 @@ class TabelaTest(Base):
             dois = gzip.compress(dados) + gzip.compress(b"\n")
             self.assertErro(self.enviar(self.t, b"", comprimido=dois), 413, "arquivo_grande")
 
+    def test_muitos_membros_gzip(self):
+        self.enviar(self.t, arquivo(linhas(10)))
+        antes = self.tabela()
+        vazio, dados = gzip.compress(b""), arquivo(linhas(10, preco="6,00"))
+        ruins = [vazio * 5000, gzip.compress(dados) + vazio * 5000, gzip.compress(dados) + vazio * 16]
+        for corpo in ruins:
+            with self.subTest(tamanho=len(corpo)):
+                self.assertErro(self.enviar(self.t, b"", comprimido=corpo), 400, "arquivo_invalido")
+        self.assertEqual(self.tabela(), antes)
+        self.assertEqual(self.precos(self.cli_a).consultar(self.loja_a, "1")["preco"], 549)
+        # até 16 pedaços vale, e o arquivo partido chega inteiro
+        partido = gzip.compress(dados[:40]) + gzip.compress(dados[40:]) + vazio * 14
+        r = self.enviar(self.t, b"", comprimido=partido)
+        self.assertEqual((r.status_code, r.get_json()["total"]), (200, 10))
+
+    def test_arquivo_com_linhas_demais(self):
+        self.enviar(self.t, arquivo(linhas(10)))
+        antes = self.tabela()
+        self.assertErro(self.enviar(self.t, arquivo(linhas(5)) + b"\n" * 500_001), 413, "arquivo_grande")
+        self.assertEqual(self.tabela(), antes)
+        self.assertEqual(len(self.precos(self.cli_a).versoes(self.loja_a)), 1)
+
+    def test_arquivo_inteiro_passa_de_10_mb(self):
+        r = self.enviar(self.t, arquivo(linhas(10)) + b"\n#" + b"x" * (11 * 1024 * 1024))
+        self.assertEqual((r.status_code, r.get_json()["total"]), (200, 10))
+
     def test_corpo_comprimido_grande_demais(self):
         self.assertErro(self.enviar(self.t, b"", comprimido=b"\0" * (52 * 1024 * 1024)), 413, "arquivo_grande")
 
@@ -344,6 +370,15 @@ class MudancasTest(Base):
         r = self.mudancas(self.t, {"base": self.versao, "linhas": [],
                                    "removidos": [str(i) for i in range(1, 11)]})
         self.assertEqual((r.status_code, r.get_json()["estado"]), (422, "recusada"))
+
+    def test_grande_demais(self):
+        corpos = [{"base": self.versao, "linhas": ["#" * (10 * 1024 * 1024)], "removidos": ["1"]},
+                  {"base": self.versao, "linhas": [""] * 250_000, "removidos": ["1"] * 250_001}]
+        for corpo in corpos:
+            with self.subTest(linhas=len(corpo["linhas"])):
+                self.assertErro(self.mudancas(self.t, corpo), 413, "arquivo_grande")
+        p = self.precos(self.cli_a)
+        self.assertEqual((p.versao_atual(self.loja_a), len(p.codigos(self.loja_a))), (self.versao, 10))
 
     def test_entrada_invalida(self):
         bom = {"base": self.versao, "linhas": [], "removidos": []}

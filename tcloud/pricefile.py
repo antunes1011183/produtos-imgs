@@ -4,12 +4,20 @@ As regras copiam o price-file.js do tc506-service, para a nuvem e a loja lerem o
 arquivo do mesmo jeito. Preços saem em centavos.
 """
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 
 # Linhas de cotação de moeda que o ERP põe no mesmo arquivo: não são produto.
 COTACOES = {"999998", "999999"}
 PRECO_MAXIMO = 999999.99
+# Muito acima do uso normal (o arquivo real tem 66.884 linhas): um arquivo errado não pode esgotar
+# a memória nem encher o banco.
+MAX_LINHAS = 500_000
+MAX_CONTEUDO = 200  # caracteres guardados de uma linha recusada
+
+
+class ArquivoGrande(Exception):
+    """O envio tem mais de MAX_LINHAS linhas."""
 
 
 @dataclass(frozen=True)
@@ -24,8 +32,9 @@ class Item:
 @dataclass(frozen=True)
 class Recusada:
     linha: int
-    conteudo: str
+    conteudo: str  # só o começo da linha
     motivo: str
+    codigo: str = field(default="", compare=False)  # inteiro, para tirar o produto nas mudanças
 
 
 @dataclass(frozen=True)
@@ -65,6 +74,9 @@ def parse_money(texto: str) -> int | None:
 
 def ler(dados: bytes) -> Leitura:
     """Lê o arquivo inteiro, pulando o cabeçalho se houver."""
+    # Antes de decodificar e quebrar em linhas, que é o que gasta memória.
+    if dados.count(b"\n") + (not dados.endswith(b"\n")) > MAX_LINHAS:
+        raise ArquivoGrande(f"O arquivo tem mais de {MAX_LINHAS} linhas.")
     dados = dados.removeprefix(b"\xef\xbb\xbf")
     try:
         texto, codificacao = dados.decode("utf-8"), "utf-8"
@@ -86,7 +98,8 @@ def _ler(linhas: list[str], codificacao: str, procurar_cabecalho: bool) -> Leitu
         linha = bruta.strip()
         if not linha or linha.startswith("#"):
             continue
-        campos = [c.strip() for c in linha.split("|")] + [""] * 4
+        # Só os cinco primeiros campos valem; o resto fica num pedaço só.
+        campos = [c.strip() for c in linha.split("|", 5)] + [""] * 4
         codigo = re.sub(r"\s+", "", campos[0])
         descricao = campos[1]
         normal, segundo, clube = (parse_money(c) for c in campos[2:5])
@@ -107,9 +120,9 @@ def _ler(linhas: list[str], codificacao: str, procurar_cabecalho: bool) -> Leitu
             motivo = "preço inválido"
         else:
             if codigo in itens:  # vale a última, e a repetição é listada
-                recusadas.append(Recusada(numero, linha, "código repetido"))
+                recusadas.append(Recusada(numero, linha[:MAX_CONTEUDO], "código repetido", codigo))
             tem_promo = normal is not None and bool(segundo) and segundo != normal
             itens[codigo] = Item(codigo, descricao, preco, segundo if tem_promo else None, clube or None)
             continue
-        recusadas.append(Recusada(numero, linha, motivo))
+        recusadas.append(Recusada(numero, linha[:MAX_CONTEUDO], motivo, codigo))
     return Leitura(itens, recusadas, codificacao)

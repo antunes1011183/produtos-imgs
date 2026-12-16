@@ -18,6 +18,7 @@ from . import pricefile
 
 VERSOES_GUARDADAS = 10
 DIAS_DE_HISTORICO = 90
+MAX_RECUSADAS = 1000  # linhas recusadas guardadas por versão; a contagem é de todas
 
 _ESQUEMA = """
 CREATE TABLE IF NOT EXISTS produtos (
@@ -120,6 +121,8 @@ class Precos:
 
     def aplicar_mudancas(self, loja_id: int, base: int, linhas: list[str], removidos: list[str],
                          agora=None) -> Resultado:
+        if len(linhas) + len(removidos) > pricefile.MAX_LINHAS:
+            raise pricefile.ArquivoGrande(f"Mais de {pricefile.MAX_LINHAS} mudanças: mande o arquivo inteiro.")
         leitura = pricefile.ler_linhas(linhas)
         with self._conectar(escrever=True) as con:
             versao_atual = _versao_atual(con, loja_id)
@@ -131,9 +134,10 @@ class Precos:
             nova = dict(atual)
             # Linha inválida tira o produto, como no arquivo inteiro. As válidas entram depois:
             # código repetido fica com a última válida.
-            invalidos = [r.conteudo.split("|")[0] for r in leitura.recusadas]
-            for codigo in removidos + invalidos:
+            for codigo in removidos:
                 nova.pop(re.sub(r"\s+", "", codigo), None)
+            for recusada in leitura.recusadas:  # todas, inclusive as que não vão ser guardadas
+                nova.pop(recusada.codigo, None)
             nova.update(_tabela(leitura.itens))
             return self._receber(con, loja_id, atual, nova, leitura.recusadas, agora, arquivo_inteiro=False)
 
@@ -341,18 +345,25 @@ def _criar_versao(con, loja_id, estado, agora, conteudo, resumo, total, novos, a
 
 
 def _listar_recusadas(con, loja_id, versao, recusadas, trocar=True):
-    """Grava as linhas recusadas na versão. O arquivo inteiro troca a lista; as mudanças (`trocar`
-    falso) só acrescentam o que ainda não estava nela, porque não trazem o resto do arquivo."""
+    """Grava as linhas recusadas na versão: até MAX_RECUSADAS, mas a contagem é de todas. O arquivo
+    inteiro troca a lista; as mudanças (`trocar` falso) só acrescentam o que ainda não estava nela,
+    porque não trazem o resto do arquivo."""
+    guardadas = contadas = 0
     if trocar:
         con.execute("DELETE FROM recusadas WHERE versao = ?", (versao,))
     else:
-        listadas = {tuple(r) for r in con.execute("SELECT conteudo, motivo FROM recusadas WHERE versao = ?",
-                                                  (versao,))}
+        linhas = con.execute("SELECT conteudo, motivo FROM recusadas WHERE versao = ?", (versao,)).fetchall()
+        anterior = con.execute("SELECT recusadas FROM versoes WHERE loja_id = ? AND id = ?",
+                               (loja_id, versao)).fetchone()
+        guardadas, contadas = len(linhas), anterior["recusadas"] if anterior else 0
+        listadas = {tuple(r) for r in linhas}
         recusadas = [r for r in recusadas if (r.conteudo, r.motivo) not in listadas]
     con.executemany("INSERT INTO recusadas (versao, linha, conteudo, motivo) VALUES (?, ?, ?, ?)",
-                    [(versao, r.linha, r.conteudo, r.motivo) for r in recusadas])
-    con.execute("UPDATE versoes SET recusadas = (SELECT COUNT(*) FROM recusadas WHERE versao = ?)"
-                " WHERE loja_id = ? AND id = ?", (versao, loja_id, versao))
+                    [(versao, r.linha, r.conteudo, r.motivo) for r in recusadas[:MAX_RECUSADAS - guardadas]])
+    # Com a lista cheia não dá para saber quais das que ficaram de fora já foram contadas: o `max`
+    # não conta de novo um reenvio.
+    con.execute("UPDATE versoes SET recusadas = ? WHERE loja_id = ? AND id = ?",
+                (max(contadas, guardadas + len(recusadas)), loja_id, versao))
 
 
 def _registrar_recusa(con, loja_id, recusadas, agora) -> int:

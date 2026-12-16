@@ -1,7 +1,8 @@
 import os
+import tracemalloc
 import unittest
 
-from tcloud.pricefile import Item, ler, ler_linhas, parse_money
+from tcloud.pricefile import ArquivoGrande, Item, ler, ler_linhas, parse_money
 
 ARQ = b"codbar|descricao|valor|promo|vclube\r\n7891000100103|LEITE   |5,49|||x|y\r\n"
 AMOSTRA = r"C:\Users\rdpadmin\Documents\PRICETAB.txt"
@@ -87,6 +88,30 @@ class LerLinhasTest(unittest.TestCase):
         self.assertEqual([(r.linha, r.conteudo, r.motivo) for r in l.recusadas],
                          [(1, "ABC|SEM PRECO|abc|", "pre\u00e7o inv\u00e1lido")])
         self.assertEqual(l.itens, {"1": Item("1", "A", 100, None, None)})
+
+
+class LimitesTest(unittest.TestCase):
+    def test_linhas_demais(self):
+        self.assertEqual(ler(b"\n" * 500_000).itens, {})
+        for dados in (b"\n" * 500_001, b"\n" * 500_000 + b"1|A|1,00"):
+            with self.assertRaises(ArquivoGrande):
+                ler(dados)
+
+    def test_recusada_guarda_so_o_comeco_da_linha(self):
+        codigo = "9" * 300
+        [r] = ler_linhas([codigo + "|X|abc|"]).recusadas
+        self.assertEqual((r.conteudo, r.codigo), (codigo[:200], codigo))
+
+    def test_linha_com_milhoes_de_campos_nao_estoura_a_memoria(self):
+        dados = b"1|A|1,00|" + b"|" * 5_000_000
+        tracemalloc.start()
+        try:
+            leitura = ler(dados)
+            _, pico = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(leitura.itens["1"].preco, 100)
+        self.assertLess(pico, 40 * 1024 * 1024)
 
 
 if __name__ == "__main__":

@@ -3,8 +3,6 @@
 Cliente e loja saem sempre da credencial (`g.acesso`), nunca de parâmetro, corpo ou endereço.
 Erros saem como {codigo, mensagem}. Senhas, sessões e tokens não vão para log nem mensagem.
 """
-import gzip
-import io
 import json
 import math
 import threading
@@ -20,9 +18,12 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .control import Controle, ErroSenha
+from .pricefile import ArquivoGrande
 from .prices import BaseDiferente, Precos
 
-LIMITE_CORPO = 50 * 1024 * 1024  # descompactado
+LIMITE_CORPO = 50 * 1024 * 1024  # arquivo inteiro, descompactado
+LIMITE_MUDANCAS = 10 * 1024 * 1024  # acima disso o programa manda o arquivo inteiro
+MAX_MEMBROS = 16  # gzips emendados num corpo só
 MARGEM_COMPACTADO = 1024 * 1024  # gzip de dado que não comprime fica um pouco maior que o original
 LIMITE_PEQUENO = 64 * 1024  # as demais rotas, inclusive as que não pedem credencial
 BLOCO = 64 * 1024
@@ -114,23 +115,35 @@ def exige_terminal(rota):
 
 # Entrada: nada que venha de fora é usado sem conferir o tipo
 
-def _corpo_gzip() -> bytearray:
+def _corpo_gzip(limite: int) -> bytearray:
+    """Descompacta em blocos e para ao passar de `limite`. Os membros do gzip são contados porque um
+    membro vazio não produz saída: sem o teto, o limite de tamanho nunca dispararia."""
     if request.headers.get("Content-Encoding", "").strip().lower() != "gzip":
         raise _invalido("Envie o corpo com Content-Encoding: gzip.")
-    request.max_content_length = LIMITE_CORPO + MARGEM_COMPACTADO
-    compactado = request.get_data(cache=False)
-    if not compactado:
-        raise _invalido("Corpo vazio.")
-    dados = bytearray()
+    request.max_content_length = limite + MARGEM_COMPACTADO
+    entrada = memoryview(request.get_data(cache=False))
+    dados, lidos = bytearray(), 0
+    ruim = _invalido("O gzip está incompleto ou corrompido.")
     try:
-        with gzip.GzipFile(fileobj=io.BytesIO(compactado)) as fluxo:
-            while bloco := fluxo.read(BLOCO):
-                dados += bloco
-                if len(dados) > LIMITE_CORPO:
+        for _ in range(MAX_MEMBROS):
+            membro = zlib.decompressobj(wbits=31)  # só gzip, conferindo CRC e tamanho
+            while not membro.eof:
+                pedaco = membro.unconsumed_tail
+                if not pedaco:  # entra aos pedaços: o zlib copia o que sobra a cada chamada
+                    pedaco = entrada[lidos:lidos + BLOCO]
+                    lidos += len(pedaco)
+                saida = membro.decompress(pedaco, BLOCO)
+                dados += saida
+                if len(dados) > limite:
                     raise _grande()
-    except (OSError, EOFError, zlib.error):
-        raise _invalido("O gzip está incompleto ou corrompido.") from None
-    return dados
+                if not (pedaco or saida or membro.eof):
+                    raise ruim  # acabou no meio
+            lidos -= len(membro.unused_data)
+            if lidos == len(entrada):
+                return dados
+    except zlib.error:
+        pass
+    raise ruim  # corrompido, com lixo no fim ou com membros demais
 
 
 def _objeto(dados) -> dict:
@@ -250,14 +263,14 @@ def _resultado(r):
 @rotas.route("/agente/tabela", methods=["PUT"])
 @exige_programa
 def tabela():
-    dados = _corpo_gzip()
+    dados = _corpo_gzip(LIMITE_CORPO)
     return _resultado(_precos().aplicar_arquivo(g.acesso.loja_id, dados, agora=_tcloud().agora()))
 
 
 @rotas.route("/agente/mudancas", methods=["POST"])
 @exige_programa
 def mudancas():
-    corpo = _objeto(_corpo_gzip())
+    corpo = _objeto(_corpo_gzip(LIMITE_MUDANCAS))
     base = corpo.get("base")
     if type(base) is not int:
         raise _invalido("O campo base precisa ser um número inteiro.")
@@ -372,6 +385,7 @@ def create_app(data_dir: str, base_dir: str, jwt_secret: str, imagens_base: str,
         agora=agora, tentativas=Tentativas(TENTATIVAS_POR_MINUTO, agora))
     app.register_blueprint(rotas, url_prefix="/tcloud/v1")
     app.register_error_handler(Falha, _responder_falha)
-    app.register_error_handler(RequestEntityTooLarge, lambda _: _responder_falha(_grande()))
+    for grande_demais in (RequestEntityTooLarge, ArquivoGrande):
+        app.register_error_handler(grande_demais, lambda _: _responder_falha(_grande()))
     app.after_request(_cabecalhos)
     return app
