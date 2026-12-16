@@ -1,9 +1,11 @@
+import sqlite3
 import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from tcloud import alerts, servico
 from tcloud.control import Controle
@@ -62,8 +64,9 @@ class SinalTest(Base):
         alerts.marcar_avisado(self.d, alerta.chave, self.agora + 17 * MIN)
         self.assertEqual(self.pendentes(18 * MIN), [])
         self.sinal(programa, 20 * MIN)
-        self.assertEqual(self.pendentes(21 * MIN), [])
-        self.assertEqual(self.chaves(36 * MIN + 1), [alerta.chave])
+        self.assertEqual(self.pendentes(21 * MIN), [])  # o episódio acabou
+        self.assertEqual(self.pendentes(36 * MIN + 1), [])  # outro, mas há menos de 1 h do último envio
+        self.assertEqual(self.chaves(17 * MIN + HORA), [alerta.chave])
 
     def test_programa_que_nunca_mandou_sinal_conta_da_ativacao(self):
         self.programa()
@@ -98,8 +101,9 @@ class RetidaTest(Base):
         self.assertEqual(self.pendentes(HORA), [])
         precos.descartar(self.loja, versao)
         self.assertEqual(self.pendentes(), [])
-        self.reter()  # outra retida: episódio novo
-        self.assertEqual(self.chaves(), [alerta.chave])
+        self.reter()  # outra retida: episódio novo, avisado passada 1 hora do último envio
+        self.assertEqual(self.pendentes(HORA - 1), [])
+        self.assertEqual(self.chaves(HORA), [alerta.chave])
 
 
 class ArquivoTest(Base):
@@ -126,16 +130,16 @@ class ArquivoTest(Base):
         self.assertEqual(self.pendentes(), [])
         self.sinal(self.prog, arquivo=self.agora)
         self.assertEqual(self.pendentes(), [])
-        self.sinal(self.prog, arquivo=self.agora - 49 * HORA)
-        self.assertEqual(len(self.pendentes()), 1)
+        self.sinal(self.prog, HORA, arquivo=self.agora - 49 * HORA)
+        self.assertEqual(len(self.pendentes(HORA)), 1)
 
     def test_data_ausente_nao_rearma(self):
         self.sinal(self.prog, arquivo=self.agora - 25 * HORA)
         self.marcar()
-        self.sinal(self.prog, arquivo=None)  # o programa não conseguiu ler a data desta vez
-        self.assertEqual(self.pendentes(), [])
-        self.sinal(self.prog, arquivo=self.agora - 25 * HORA)
-        self.assertEqual(self.pendentes(), [])
+        self.sinal(self.prog, HORA, arquivo=None)  # o programa não conseguiu ler a data desta vez
+        self.assertEqual(self.pendentes(HORA), [])
+        self.sinal(self.prog, HORA, arquivo=self.agora - 25 * HORA)
+        self.assertEqual(self.pendentes(HORA), [])
 
     def alternar(self, arquivo_do_antigo, arquivo_do_novo):
         """Dois programas vivos na loja, cada hora um fala por último; devolve o que foi mandado."""
@@ -173,6 +177,31 @@ class ArquivoTest(Base):
                 self.assertIn("Bairro", alerta.texto)
 
 
+    def test_data_mais_de_um_dia_no_futuro_e_ignorada(self):
+        # relógio errado num computador não cala o aviso do outro
+        adiantado, _ = self.programa(maquina="PC-02")
+        self.sinal(self.prog, arquivo=self.agora - 25 * HORA)
+        self.sinal(adiantado, arquivo=self.agora + 25 * HORA)
+        [alerta] = self.pendentes()
+        self.assertIn("não muda", alerta.texto)
+
+    def test_so_data_no_futuro_nao_cria_nem_encerra_episodio(self):
+        self.sinal(self.prog, arquivo=self.agora - 25 * HORA)
+        self.marcar()
+        self.sinal(self.prog, HORA, arquivo=self.agora + 30 * HORA)
+        self.assertEqual(self.pendentes(HORA), [])
+        self.sinal(self.prog, HORA, arquivo=self.agora - 25 * HORA)
+        self.assertEqual(self.pendentes(HORA), [])  # o mesmo episódio
+
+    def test_data_ate_um_dia_no_futuro_vale(self):
+        self.sinal(self.prog, arquivo=self.agora - 25 * HORA)
+        self.marcar()
+        self.sinal(self.prog, HORA, arquivo=self.agora + 20 * HORA)
+        self.assertEqual(self.pendentes(HORA), [])  # encerrou o episódio
+        self.sinal(self.prog, HORA, arquivo=self.agora - 25 * HORA)
+        self.assertEqual(len(self.pendentes(HORA)), 1)
+
+
 class BloqueioTest(Base):
     def setUp(self):
         super().setUp()
@@ -187,7 +216,7 @@ class BloqueioTest(Base):
         self.c.atualizar_loja(self.loja, ativo=False)
         self.assertEqual(self.pendentes(HORA), [])
         self.c.atualizar_loja(self.loja, ativo=True)
-        self.assertEqual(len(self.pendentes()), 2)  # reativada: avisa de novo
+        self.assertEqual(len(self.pendentes(HORA)), 2)  # reativada: avisa de novo
         self.c.definir_cliente_ativo(self.cli, False)
         self.assertEqual(self.pendentes(HORA), [])
 
@@ -238,12 +267,14 @@ class AvisarTest(Base):
             alerts.avisar(self.d, falha_no_centro, self.agora + HORA)
         self.assertEqual(len(enviados), 1)
         self.assertIn("Bairro", enviados[0])
-        [falta] = self.pendentes(HORA)
+        alerts.avisar(self.d, enviados.append, self.agora + HORA + MIN)  # o que falhou espera 1 hora
+        self.assertEqual(len(enviados), 1)
+        [falta] = self.pendentes(2 * HORA)
         self.assertIn("Centro", falta.texto)
 
-        alerts.avisar(self.d, enviados.append, self.agora + HORA)
+        alerts.avisar(self.d, enviados.append, self.agora + 2 * HORA)
         self.assertEqual(len(enviados), 2)
-        self.assertEqual(self.pendentes(HORA), [])
+        self.assertEqual(self.pendentes(2 * HORA), [])
 
     def test_texto_sem_token(self):
         enviados = []
@@ -251,6 +282,139 @@ class AvisarTest(Base):
         self.assertEqual(len(enviados), 2)
         for token in self.tokens:
             self.assertNotIn(token, "\n".join(enviados))
+
+
+class ReenvioTest(Base):
+    """O mesmo aviso nunca é tentado duas vezes em menos de 1 hora, tenha o envio dado certo ou não."""
+
+    def setUp(self):
+        super().setUp()
+        programa, _ = self.programa()
+        self.sinal(programa)
+        self.programa_id = programa
+        self.tentados = []
+
+    def enviar_e_falhar(self, texto):
+        self.tentados.append(texto)
+        raise TimeoutError("a mensagem pode ter chegado")
+
+    def rodar(self, minutos, enviar=None, **kw):
+        for minuto in minutos:
+            alerts.avisar(self.d, enviar or self.tentados.append, self.agora + minuto * MIN, **kw)
+
+    def test_envio_que_parece_falhar_so_volta_depois_de_uma_hora(self):
+        with self.assertLogs(level="ERROR"):
+            self.rodar(range(16, 76), self.enviar_e_falhar)
+        self.assertEqual(len(self.tentados), 1)
+        with self.assertLogs(level="ERROR"):
+            self.rodar([76, 77], self.enviar_e_falhar)
+        self.assertEqual(len(self.tentados), 2)
+        self.rodar([136])  # agora dá certo
+        self.rodar([200, 600])
+        self.assertEqual(len(self.tentados), 3)  # um aviso por episódio
+
+    def test_tentativa_e_gravada_antes_do_envio(self):
+        gravadas = []
+
+        def enviar(texto):
+            con = sqlite3.connect(self.c.caminho)
+            gravadas.extend(con.execute("SELECT chave FROM alerta").fetchall())
+            con.close()
+            raise KeyboardInterrupt  # o processo morre no meio do envio
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.rodar([16], enviar)
+        self.assertEqual(gravadas, [(f"sinal:{self.loja}",)])
+        self.rodar([17])  # depois do reinício
+        self.assertEqual(self.tentados, [])
+
+    def test_falha_ao_marcar_nao_para_os_outros_nem_repete(self):
+        outra = self.c.criar_loja(self.cli, "Bairro")
+        self.sinal(self.programa(outra)[0])
+        with mock.patch.object(alerts, "marcar_avisado", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertLogs(level="ERROR"):
+                self.rodar([16])
+        self.assertEqual(len(self.tentados), 2)
+        self.rodar([17, 30])
+        self.assertEqual(len(self.tentados), 2)
+
+    def test_condicao_que_vai_e_volta_respeita_a_hora(self):
+        self.rodar([16])
+        self.sinal(self.programa_id, 17 * MIN)
+        self.rodar([18, 34, 50, 75])  # calado de novo a partir do minuto 32
+        self.assertEqual(len(self.tentados), 1)
+        self.rodar([76])
+        self.assertEqual(len(self.tentados), 2)
+
+
+class InicioDoLacoTest(Base):
+    """Depois de uma queda do servidor todos os sinais estão velhos, mas as lojas estão bem."""
+
+    def setUp(self):
+        super().setUp()
+        self.prog, _ = self.programa()
+        self.sinal(self.prog, arquivo=self.agora - 25 * HORA)
+        self.enviados = []
+
+    def rodar(self, minuto, inicio):
+        alerts.avisar(self.d, self.enviados.append, self.agora + minuto * MIN, inicio=self.agora + inicio * MIN)
+
+    def test_sem_sinal_espera_quinze_minutos(self):
+        self.reter()
+        self.rodar(60, inicio=60)
+        self.rodar(74, inicio=60)
+        [texto] = self.enviados  # a retida não espera
+        self.assertIn("retida", texto)
+        self.rodar(75, inicio=60)
+        self.assertIn("sinal", self.enviados[-1])
+        self.assertEqual(len(self.enviados), 2)
+
+    def test_arquivo_parado_nao_espera(self):
+        self.rodar(0, inicio=0)
+        [texto] = self.enviados
+        self.assertIn("não muda", texto)
+
+    def test_nao_encerra_nem_cria_episodio(self):
+        self.rodar(60, inicio=0)
+        self.assertEqual(len(self.enviados), 1)
+        self.sinal(self.prog, 119 * MIN, arquivo=self.agora)  # voltou a responder
+        self.rodar(120, inicio=119)  # reiniciado agora: não mexe no episódio
+        con = sqlite3.connect(self.c.caminho)
+        [(chave, enviado)] = con.execute(
+            "SELECT chave, enviado FROM alerta WHERE chave LIKE 'sinal:%'").fetchall()
+        con.close()
+        self.assertEqual(enviado, 1)
+        self.rodar(134, inicio=119)  # passados os 15 minutos, encerra
+        con = sqlite3.connect(self.c.caminho)
+        [(enviado,)] = con.execute("SELECT enviado FROM alerta WHERE chave LIKE 'sinal:%'").fetchall()
+        con.close()
+        self.assertEqual(enviado, 0)
+
+
+class ChaveTest(Base):
+    """Avisos desligados (TCLOUD_AVISOS_ATIVO): nada é mandado nem marcado."""
+
+    def setUp(self):
+        super().setUp()
+        self.prog, _ = self.programa()
+        self.sinal(self.prog)
+        self.enviados = []
+
+    def rodar(self, minuto, ligado):
+        alerts.avisar(self.d, self.enviados.append, self.agora + minuto * MIN, ligado=ligado)
+
+    def test_desligado_nao_manda_nem_marca(self):
+        self.rodar(16, ligado=False)
+        self.assertEqual(self.enviados, [])
+        self.rodar(17, ligado=True)  # sem esperar 1 hora: não houve tentativa
+        self.assertEqual(len(self.enviados), 1)
+
+    def test_episodio_que_acaba_com_o_aviso_desligado_rearma(self):
+        self.rodar(16, ligado=True)
+        self.sinal(self.prog, 20 * MIN)
+        self.rodar(21, ligado=False)
+        self.rodar(120, ligado=True)
+        self.assertEqual(len(self.enviados), 2)
 
 
 class ReinicioTest(unittest.TestCase):

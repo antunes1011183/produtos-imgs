@@ -1426,6 +1426,16 @@
                         <button class="btn btn-secondary" id="btn-testar-resumo">Enviar resumo agora (teste)</button>
                     </div>
                 </div>
+                <div class="card">
+                    <h2>Avisos do TCloud</h2>
+                    <div class="toggle-row">
+                        <div class="toggle-label">
+                            <span class="name">Avisos do TCloud por WhatsApp</span>
+                            <span class="desc">Loja sem sinal, versão de preços retida e arquivo parado. Não depende do resumo diário acima. Usa o número configurado na aba "WhatsApp".</span>
+                        </div>
+                        <div class="toggle" id="toggle-tcloud-avisos" data-key="TCLOUD_AVISOS_ATIVO"></div>
+                    </div>
+                </div>
                 </div><!-- /config-section: notificacoes -->
 
                 <div class="config-section" data-section="comportamento">
@@ -2173,6 +2183,9 @@
             </div>
 
             <div id="tab-tcloud" class="tab-content" style="display:none;">
+                <!-- Links de senha e credenciais recém-gerados: aparecem só uma vez, por isso ficam
+                     aqui, fora das duas telas, até serem fechados -->
+                <div id="tc-segredos"></div>
                 <!-- Nível 1: clientes, com as lojas e os usuários de cada um -->
                 <div id="tc-clientes-view">
                     <div class="card">
@@ -2181,15 +2194,6 @@
                             <input type="text" id="tc-cliente-nome" placeholder="Nome do cliente" aria-label="Nome do cliente" autocomplete="off" required>
                             <button class="btn btn-primary">Criar cliente</button>
                         </form>
-                    </div>
-                    <div class="card" id="tc-convite-box" style="display:none;">
-                        <h2>Link de senha</h2>
-                        <p class="tc-nota" id="tc-convite-info"></p>
-                        <div class="tc-linha" style="margin-top:0;">
-                            <input type="text" id="tc-convite-link" readonly aria-label="Link de senha" style="font-family:monospace; font-size:0.78rem;">
-                            <button type="button" class="btn btn-primary btn-sm" id="btn-tc-convite-copiar">Copiar link</button>
-                        </div>
-                        <p class="tc-nota" style="margin:0.5rem 0 0;">O link aparece só agora. Envie para a pessoa que vai definir a senha: ele vale uma única vez.</p>
                     </div>
                     <div id="alert-tcloud"></div>
                     <div id="tc-clientes" class="tc-clientes"><div class="empty-state">Carregando...</div></div>
@@ -2256,13 +2260,6 @@
                         <h2>Credencial do terminal</h2>
                         <p class="tc-nota">Uma por loja, informada na configuração do app. Gerar outra cancela a anterior.</p>
                         <button type="button" class="btn btn-secondary btn-sm" id="btn-tc-credencial">Gerar credencial</button>
-                        <div id="tc-credencial-box" style="display:none;">
-                            <div class="tc-linha">
-                                <input type="text" id="tc-credencial" readonly aria-label="Credencial do terminal" style="font-family:monospace; font-size:0.78rem;">
-                                <button type="button" class="btn btn-primary btn-sm" id="btn-tc-credencial-copiar">Copiar</button>
-                            </div>
-                            <p class="tc-nota" style="margin:0.5rem 0 0;">A credencial aparece só agora.</p>
-                        </div>
                     </div>
                     <div class="card">
                         <h2>Aviso de arquivo parado</h2>
@@ -2956,7 +2953,7 @@ function mostrarApp() {
 }
 
 function mostrarTelaLogin() {
-    tcEsquecerSegredos();
+    tcSair();
     $('#app-shell').style.display = 'none';
     $('#login-screen').style.display = 'flex';
 }
@@ -3191,6 +3188,7 @@ async function loadConfig() {
         $('#notif-resumo-destinatarios').value = notif.RESUMO_DESTINATARIOS || '';
         setToggle('toggle-resumo-ativo', notif.RESUMO_ATIVO === 'true');
         setToggle('toggle-whatsapp-ativo', notif.WHATSAPP_ATIVO === 'true');
+        setToggle('toggle-tcloud-avisos', cfg.tcloud_avisos_ativo);
 
         updateOpenAIStatus(cfg.openai_key_full || '');
         updateGeminiStatus(cfg.gemini_key_full || '');
@@ -4698,6 +4696,8 @@ const tcNum = (v) => Number(v || 0).toLocaleString('pt-BR');
 const tcReais = (v) => (v === null || v === undefined) ? '—' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const tcSelo = (texto, cor) => `<span class="quarentena-card-badge ${cor}">${texto}</span>`;  // texto sempre fixo
 const tcCurto = (texto) => String(texto ?? '').slice(0, 80);  // para as caixas de confirm()
+const tcAlertas = (loja) => [loja.sem_sinal && tcSelo('Sem sinal', 'pendente'),
+    loja.arquivo_parado && tcSelo('Arquivo parado', 'pendente')].filter(Boolean).join(' ');
 const tcLinhaVazia = (colunas, texto) => `<tr><td colspan="${colunas}" style="color:var(--muted);">${texto}</td></tr>`;
 
 function tcData(segundos) {  // o servidor manda segundos; a data do arquivo vem do computador da loja
@@ -4707,6 +4707,7 @@ function tcData(segundos) {  // o servidor manda segundos; a data do arquivo vem
 }
 
 async function tcApi(caminho, metodo = 'GET', corpo) {
+    const sessao = token;
     const opcoes = { method: metodo, headers: { ...authHeaders() } };
     if (corpo !== undefined) {
         opcoes.headers['Content-Type'] = 'application/json';
@@ -4714,6 +4715,8 @@ async function tcApi(caminho, metodo = 'GET', corpo) {
     }
     const res = await fetch('/admin/tcloud' + caminho, opcoes);
     const d = await res.json().catch(() => ({}));
+    // Saiu do painel com o pedido no ar: a resposta (pode trazer credencial ou link) não vai para a tela.
+    if (token !== sessao) throw new Error('A sessão foi encerrada.');
     if (!res.ok) throw new Error(d.message || d.msg || `Erro ${res.status}.`);
     return d;
 }
@@ -4731,18 +4734,50 @@ async function tcCopiar(campo) {
     else { campo.select(); toast('Selecionei o texto: use Ctrl+C', 'error'); }
 }
 
-function tcEsquecerSegredos() {
-    $('#tc-convite-box').style.display = 'none';
-    $('#tc-convite-link').value = '';
-    $('#tc-credencial-box').style.display = 'none';
-    $('#tc-credencial').value = '';
+// Os textos `titulo` e `nota` são fixos; `para` leva nomes e e-mail e passa por tcTxt.
+function tcMostrarSegredo(chave, titulo, para, valor, nota) {
+    let cartao = $(`#tc-segredos [data-chave="${chave}"]`);
+    if (!cartao) {
+        cartao = document.createElement('div');
+        cartao.className = 'card';
+        cartao.dataset.chave = chave;
+        $('#tc-segredos').prepend(cartao);
+    }
+    cartao.innerHTML = `<h2>${titulo}</h2>
+        <p class="tc-nota">${tcTxt(para)}</p>
+        <div class="tc-linha" style="margin-top:0;">
+            <input type="text" readonly aria-label="${titulo}" style="font-family:monospace; font-size:0.78rem;">
+            <button type="button" class="btn btn-primary btn-sm" data-acao="copiar">Copiar</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-acao="fechar">Fechar</button>
+        </div>
+        <p class="tc-nota" style="margin:0.5rem 0 0;">${nota}</p>`;
+    cartao.querySelector('input').value = valor;
+    if ($('#tab-tcloud').style.display === 'none') toast(`${titulo}: está na aba TCloud`, 'success');
+    else cartao.scrollIntoView({ block: 'nearest' });
 }
+
+function tcFecharSegredo(chave) {
+    $(`#tc-segredos [data-chave="${chave}"]`)?.remove();
+}
+
+// Ao sair do painel: nada de segredo na página, e o que ainda estiver no ar é descartado.
+function tcSair() {
+    $('#tc-segredos').innerHTML = '';
+    tcTela++;
+}
+
+$('#tc-segredos').addEventListener('click', (e) => {
+    const botao = e.target.closest('button[data-acao]');
+    if (!botao) return;
+    const cartao = botao.closest('[data-chave]');
+    if (botao.dataset.acao === 'fechar') cartao.remove();
+    else tcCopiar(cartao.querySelector('input'));
+});
 
 function tcTrocarTela(lojaId) {
     tcLojaId = lojaId;
     tcLoja = null;
     tcTela++;
-    tcEsquecerSegredos();
     $('#tc-clientes-view').style.display = lojaId === null ? 'block' : 'none';
     $('#tc-loja-view').style.display = lojaId === null ? 'none' : 'block';
 }
@@ -4773,7 +4808,7 @@ function tcDesenharClientes() {
             <button type="button" class="btn btn-sm ${c.ativo ? 'btn-secondary' : 'btn-success'}" data-acao="ativo-cliente">${c.ativo ? 'Bloquear cliente' : 'Desbloquear cliente'}</button>
             <h3>Lojas</h3>
             ${c.lojas.map(l => `<div class="tc-item">
-                <span class="tc-nome">${tcTxt(l.nome)} ${l.ativo ? '' : tcSelo('Bloqueada', 'confirmada')}</span>
+                <span class="tc-nome">${tcTxt(l.nome)} ${l.ativo ? '' : tcSelo('Bloqueada', 'confirmada')} ${tcAlertas(l)}</span>
                 <button type="button" class="btn btn-secondary btn-sm" data-acao="abrir-loja" data-id="${Number(l.id)}">Abrir</button>
             </div>`).join('') || '<p class="tc-nota">Nenhuma loja.</p>'}
             <form class="tc-linha" data-form="loja">
@@ -4783,7 +4818,10 @@ function tcDesenharClientes() {
             <h3>Usuários</h3>
             ${c.usuarios.map(u => `<div class="tc-item">
                 <span class="tc-nome">${tcTxt(u.nome)}<br><span style="color:var(--muted); font-size:0.78rem;">${tcTxt(u.email)} · ${u.tem_senha ? 'senha definida' : 'sem senha'}</span></span>
-                <button type="button" class="btn btn-secondary btn-sm" data-acao="convite" data-id="${Number(u.id)}">Link de senha</button>
+                <span class="tc-acoes">
+                    <button type="button" class="btn btn-secondary btn-sm" data-acao="convite" data-id="${Number(u.id)}">Link de senha</button>
+                    <button type="button" class="btn btn-danger btn-sm" data-acao="desativar" data-id="${Number(u.id)}" title="Desativar usuário">Desativar</button>
+                </span>
             </div>`).join('') || '<p class="tc-nota">Nenhum usuário.</p>'}
             <form class="tc-linha" data-form="usuario">
                 <input type="text" name="nome" placeholder="Nome" aria-label="Nome do usuário" autocomplete="off" required>
@@ -4833,19 +4871,25 @@ $('#tc-clientes').addEventListener('click', (e) => {
         });
         return;
     }
-    const tela = tcTela;
+    const usuario = cliente.usuarios.find(u => u.id === id);
+    if (botao.dataset.acao === 'desativar') {
+        if (!confirm(`Desativar o usuário "${tcCurto(usuario.email)}"? A senha, os links de senha e as entradas em andamento deixam de valer; um link novo reativa. Programas já instalados continuam funcionando: para parar um, revogue-o na tela da loja.`)) return;
+        tcExecutar(botao, async () => {
+            await tcApi(`/usuarios/${id}/desativar`, 'POST');
+            tcFecharSegredo(`convite:${id}`);
+            toast('Usuário desativado', 'success');
+            await tcCarregarClientes();
+        });
+        return;
+    }
     tcExecutar(botao, async () => {
         const d = await tcApi(`/usuarios/${id}/convite`, 'POST');
-        if (tela !== tcTela) return;
-        const usuario = cliente.usuarios.find(u => u.id === id);
-        $('#tc-convite-info').textContent = `Link para ${usuario.email} definir a senha (vale ${d.expira_em_horas} horas):`;
-        $('#tc-convite-link').value = d.link;
-        $('#tc-convite-box').style.display = 'block';
-        $('#tc-convite-box').scrollIntoView({ block: 'nearest' });
+        // Mostra mesmo que a tela tenha mudado: o link não é mostrado de novo.
+        tcMostrarSegredo(`convite:${id}`, 'Link de senha',
+            `Para ${usuario.email} (cliente ${cliente.nome}) definir a senha. Vale ${d.expira_em_horas} horas.`,
+            d.link, 'O link aparece só agora. Envie para a pessoa que vai definir a senha: ele vale uma única vez.');
     });
 });
-
-$('#btn-tc-convite-copiar').addEventListener('click', () => tcCopiar($('#tc-convite-link')));
 
 // --- Loja ---
 
@@ -4894,8 +4938,9 @@ function tcDesenharLoja() {
     const { loja, programas, versoes, versao_atual, retida, total, sem_foto } = tcLoja;
     const cliente = tcClientes.find(c => c.id === loja.cliente_id);
     $('#tc-loja-nome').textContent = loja.nome;
-    $('#tc-loja-selo').innerHTML = !loja.ativo ? tcSelo('Bloqueada', 'confirmada')
-        : (cliente && !cliente.ativo) ? tcSelo('Cliente bloqueado', 'confirmada') : tcSelo('Ativa', 'liberada');
+    $('#tc-loja-selo').innerHTML = (!loja.ativo ? tcSelo('Bloqueada', 'confirmada')
+        : (cliente && !cliente.ativo) ? tcSelo('Cliente bloqueado', 'confirmada') : tcSelo('Ativa', 'liberada'))
+        + ' ' + tcAlertas(loja);
     $('#tc-loja-cliente').textContent = !cliente ? '' : `Cliente: ${cliente.nome}`
         + (cliente.ativo ? '' : ' (bloqueado: todas as lojas estão sem consulta de preço)');
     const botaoAtivo = $('#btn-tc-loja-ativo');
@@ -5025,16 +5070,16 @@ $('#tc-form-horas').addEventListener('submit', (e) => {
 $('#btn-tc-credencial').addEventListener('click', (e) => {
     if (!tcLoja) return;
     if (!confirm(`Gerar a credencial do terminal da loja "${tcCurto(tcLoja.loja.nome)}"? A anterior, se houver, deixa de funcionar nos terminais.`)) return;
-    const tela = tcTela, lojaId = tcLojaId;
+    const lojaId = tcLojaId, loja = tcLoja.loja;
+    const cliente = tcClientes.find(c => c.id === loja.cliente_id);
     tcExecutar(e.currentTarget, async () => {
         const d = await tcApi(`/lojas/${lojaId}/credencial-terminal`, 'POST');
-        if (tela !== tcTela) return;
-        $('#tc-credencial').value = d.credencial;
-        $('#tc-credencial-box').style.display = 'block';
+        // Mostra mesmo que a tela tenha mudado: a anterior já foi cancelada no servidor.
+        tcMostrarSegredo(`credencial:${lojaId}`, 'Credencial do terminal',
+            `Loja ${loja.nome}${cliente ? ` do cliente ${cliente.nome}` : ''}.`,
+            d.credencial, 'A credencial aparece só agora: copie antes de fechar. A anterior desta loja deixou de funcionar.');
     });
 });
-
-$('#btn-tc-credencial-copiar').addEventListener('click', () => tcCopiar($('#tc-credencial')));
 
 $('#tc-form-busca').addEventListener('submit', (e) => {
     e.preventDefault();

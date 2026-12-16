@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,7 +14,7 @@ from flask import g
 
 from tcloud import api
 from tcloud.control import Controle
-from tcloud.prices import Precos
+from tcloud.prices import Precos, Resultado
 
 RAIZ = Path(__file__).resolve().parents[2]
 SEGREDO = "segredo-de-teste-com-mais-de-32-caracteres"
@@ -501,6 +502,56 @@ class ServidorTest(unittest.TestCase):
         self.assertTrue((self.d / "instance" / "tcloud" / "controle.db").exists())
         r = self.importar(JWT_SECRET_KEY="do-ambiente")
         self.assertEqual((r.returncode, r.stdout), (0, "do-ambiente "), r.stderr)
+
+
+class VagasTest(Base):
+    """Só dois envios por vez são descompactados e aplicados: cada um pode usar centenas de MB."""
+
+    def pedido(self, caminho, token, corpo, respostas):
+        metodo = "PUT" if caminho == "tabela" else "POST"
+        r = self.app.test_client().open(f"/tcloud/v1/agente/{caminho}", method=metodo, data=corpo,
+                                        headers={**self.auth(token), "Content-Encoding": "gzip"})
+        respostas.append(r.status_code)
+
+    def test_o_terceiro_envio_espera(self):
+        token = self.token()
+        tabela = gzip.compress(arquivo(linhas(1)))
+        mudancas = gzip.compress(json.dumps({"base": 0, "linhas": [], "removidos": []}).encode())
+        dentro, respostas = [], []
+        entrou, liberar = threading.Semaphore(0), threading.Event()
+
+        def lento(*args, **kwargs):
+            dentro.append(1)
+            entrou.release()
+            liberar.wait(20)
+            return Resultado("aplicada", 1, 1, 1, 1, 0, 0, 0, None)
+
+        with mock.patch.object(Precos, "aplicar_arquivo", lento), \
+                mock.patch.object(Precos, "aplicar_mudancas", lento):
+            envios = [threading.Thread(target=self.pedido, args=(caminho, token, corpo, respostas), daemon=True)
+                      for caminho, corpo in [("tabela", tabela), ("mudancas", mudancas)] * 2]
+            try:
+                for envio in envios:
+                    envio.start()
+                self.assertTrue(entrou.acquire(timeout=10))
+                self.assertTrue(entrou.acquire(timeout=10))
+                self.assertFalse(entrou.acquire(timeout=1))
+                self.assertEqual((len(dentro), respostas), (2, []))
+            finally:
+                liberar.set()
+                for envio in envios:
+                    envio.join(20)
+        self.assertEqual((len(dentro), respostas), (4, [200] * 4))
+
+    def test_envio_ruim_devolve_a_vaga(self):
+        token, respostas = self.token(), []
+        for _ in range(3):
+            self.pedido("tabela", token, b"nao e gzip", respostas)
+        bom = threading.Thread(target=self.pedido, args=("tabela", token, gzip.compress(arquivo(linhas(1))),
+                                                         respostas), daemon=True)
+        bom.start()
+        bom.join(20)
+        self.assertEqual(respostas, [400, 400, 400, 200])
 
 
 if __name__ == "__main__":

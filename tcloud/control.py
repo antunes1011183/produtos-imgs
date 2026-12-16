@@ -215,6 +215,16 @@ class Controle:
             con.execute("UPDATE usuarios SET senha_hash = ? WHERE id = ?",
                         (generate_password_hash(senha), convite["id"]))
             con.execute("DELETE FROM convites WHERE usuario_id = ?", (convite["id"],))
+            con.execute("DELETE FROM sessoes WHERE usuario_id = ?", (convite["id"],))
+
+    def desativar_usuario(self, usuario_id: int) -> bool:
+        """Apaga a senha, os links de senha e as entradas abertas; um link novo reativa. Os programas
+        já ativados seguem valendo (são revogados à parte). Falso se o usuário não existe."""
+        with self._conectar(escrever=True) as con:
+            existe = con.execute("UPDATE usuarios SET senha_hash = NULL WHERE id = ?", (usuario_id,)).rowcount
+            con.execute("DELETE FROM convites WHERE usuario_id = ?", (usuario_id,))
+            con.execute("DELETE FROM sessoes WHERE usuario_id = ?", (usuario_id,))
+        return bool(existe)
 
     def autenticar(self, email: str, senha: str) -> dict | None:
         """Não olha se o cliente está bloqueado: isso é decisão de quem chama."""

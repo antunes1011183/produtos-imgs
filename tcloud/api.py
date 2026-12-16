@@ -35,6 +35,7 @@ VALIDADE_IMAGEM = timedelta(hours=1)
 MAX_MAQUINA = 100
 MAX_VERSAO = 50
 MAX_ERRO = 500
+ENVIOS_AO_MESMO_TEMPO = 2  # um arquivo grande ocupa centenas de MB enquanto é lido e aplicado
 
 rotas = Blueprint("tcloud_api", __name__)
 
@@ -127,13 +128,18 @@ def exige_terminal(rota):
 
 # Entrada: nada que venha de fora é usado sem conferir o tipo
 
-def _corpo_gzip(limite: int) -> bytearray:
-    """Descompacta em blocos e para ao passar de `limite`. Os membros do gzip são contados porque um
-    membro vazio não produz saída: sem o teto, o limite de tamanho nunca dispararia."""
+def _compactado(limite: int) -> bytes:
+    """O corpo como veio. É lido antes de esperar a vaga: um envio lento não segura os outros."""
     if request.headers.get("Content-Encoding", "").strip().lower() != "gzip":
         raise _invalido("Envie o corpo com Content-Encoding: gzip.")
     request.max_content_length = limite + MARGEM_COMPACTADO
-    entrada = memoryview(request.get_data(cache=False))
+    return request.get_data(cache=False)
+
+
+def _descompactar(compactado: bytes, limite: int) -> bytearray:
+    """Descompacta em blocos e para ao passar de `limite`. Os membros do gzip são contados porque um
+    membro vazio não produz saída: sem o teto, o limite de tamanho nunca dispararia."""
+    entrada = memoryview(compactado)
     dados, lidos = bytearray(), 0
     ruim = _invalido("O gzip está incompleto ou corrompido.")
     try:
@@ -275,22 +281,28 @@ def _resultado(r):
 @rotas.route("/agente/tabela", methods=["PUT"])
 @exige_programa
 def tabela():
-    dados = _corpo_gzip(LIMITE_CORPO)
-    return _resultado(_precos().aplicar_arquivo(g.acesso.loja_id, dados, agora=_tcloud().agora()))
+    compactado = _compactado(LIMITE_CORPO)
+    with _tcloud().vagas_de_envio:
+        r = _precos().aplicar_arquivo(g.acesso.loja_id, _descompactar(compactado, LIMITE_CORPO),
+                                      agora=_tcloud().agora())
+    return _resultado(r)
 
 
 @rotas.route("/agente/mudancas", methods=["POST"])
 @exige_programa
 def mudancas():
-    corpo = _objeto(_corpo_gzip(LIMITE_MUDANCAS))
-    base = corpo.get("base")
-    if type(base) is not int:
-        raise _invalido("O campo base precisa ser um número inteiro.")
-    linhas, removidos = _textos(corpo, "linhas"), _textos(corpo, "removidos")
-    try:
-        r = _precos().aplicar_mudancas(g.acesso.loja_id, base, linhas, removidos, agora=_tcloud().agora())
-    except BaseDiferente as erro:
-        raise Falha(409, "base_diferente", "Envie o arquivo inteiro.", versao_atual=erro.versao_atual) from None
+    compactado = _compactado(LIMITE_MUDANCAS)
+    with _tcloud().vagas_de_envio:
+        corpo = _objeto(_descompactar(compactado, LIMITE_MUDANCAS))
+        base = corpo.get("base")
+        if type(base) is not int:
+            raise _invalido("O campo base precisa ser um número inteiro.")
+        linhas, removidos = _textos(corpo, "linhas"), _textos(corpo, "removidos")
+        try:
+            r = _precos().aplicar_mudancas(g.acesso.loja_id, base, linhas, removidos, agora=_tcloud().agora())
+        except BaseDiferente as erro:
+            raise Falha(409, "base_diferente", "Envie o arquivo inteiro.",
+                        versao_atual=erro.versao_atual) from None
     return _resultado(r)
 
 
@@ -424,7 +436,8 @@ def create_app(data_dir: str, base_dir: str, jwt_secret: str, imagens_base: str,
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
     app.extensions["tcloud"] = SimpleNamespace(
         controle=Controle(data_dir), data_dir=data_dir, base_dir=base_dir, imagens_base=imagens_base,
-        agora=agora, tentativas=Tentativas(TENTATIVAS_POR_MINUTO, agora),
+        agora=agora, vagas_de_envio=threading.BoundedSemaphore(ENVIOS_AO_MESMO_TEMPO),
+        tentativas=Tentativas(TENTATIVAS_POR_MINUTO, agora),
         falhas_de_terminal=Tentativas(FALHAS_DE_TERMINAL_POR_MINUTO, agora))
     app.register_blueprint(rotas, url_prefix="/tcloud/v1")
     app.register_error_handler(Falha, _responder_falha)

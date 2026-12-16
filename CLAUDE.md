@@ -1124,15 +1124,19 @@ Preço de cada loja na nuvem: o programa da loja manda o arquivo do ERP, o termi
 
 **Peças:** pacote `tcloud/` (não importa `app.py`); `tcloud_server.py` = API `/tcloud/v1`, processo próprio (serviço `mupa-tcloud`, gunicorn em `127.0.0.1:5070`, atrás do Caddy); painel = blueprint `tcloud/panel.py` (`/admin/tcloud/*`, aba "TCloud"); avisos por WhatsApp = `tcloud/alerts.py`, na thread `_iniciar_agendador_tcloud` do `app.py`.
 
+**Avisos:** loja sem sinal (15 min), versão retida e arquivo parado; um por episódio, e o mesmo aviso nunca é tentado duas vezes em menos de 1 hora (tabela `alerta`). Nos primeiros 15 minutos do laço o "sem sinal" não é avaliado; data de arquivo mais de 1 dia no futuro é ignorada. Chave própria: `TCLOUD_AVISOS_ATIVO` (Config, default `'true'`; Configurações → Notificações → "Avisos do TCloud por WhatsApp"), independente de `WHATSAPP_ATIVO`. A aba TCloud destaca "Sem sinal" e "Arquivo parado" com as mesmas regras (`alerts.sinais`).
+
+**Usuários do cliente:** "Desativar" (aba TCloud) apaga a senha, os links de senha e as sessões de instalação abertas; um link novo reativa. Definir uma senha também encerra as sessões abertas. Programas já ativados são revogados à parte, na tela da loja.
+
 **Dados:** `instance/tcloud/controle.db` (clientes, lojas, usuários, credenciais e avisos já mandados) e `instance/tcloud/clientes/<id>.db` (preços, versões, linhas recusadas, histórico de 90 dias). Fora do git; fazer backup junto com o resto de `instance/`.
 
 **Testar:** `./venv/Scripts/python.exe -m unittest discover -s tests -t . -v` e, antes de commit que mexe em rota, `./venv/Scripts/python.exe scripts/auditoria_seguranca_rotas.py`.
 
 **Publicar** (push em `main` publica o Mupa Brain sozinho: só com autorização):
 1. Merge em `main` e push.
-2. No servidor, na primeira vez: copiar `deploy/mupa-tcloud.service` para `/etc/systemd/system/`, `systemctl daemon-reload` e `systemctl enable --now mupa-tcloud` (a auto-atualização só o reinicia depois, não o liga).
-3. Na unidade `produtos-imgs`: `Environment=TCLOUD_URL=https://tcloud.2-25-239-153.nip.io` (o mesmo host do bloco do Caddy) e reiniciar o serviço. Sem isso o link de senha aponta para `tcloud.mupa.app`, que ainda não existe.
-4. Conferir a porta 5070 livre; backup do `/etc/caddy/Caddyfile`, acrescentar `deploy/Caddyfile.tcloud`, `caddy validate --config /etc/caddy/Caddyfile` e só então `systemctl reload caddy` (atende ARGOS e CRM).
+2. No servidor, na primeira vez: **conferir antes que a porta 5070 está livre** (`ss -ltnp | grep 5070` sem resultado); copiar `deploy/mupa-tcloud.service` para `/etc/systemd/system/`, `systemctl daemon-reload` e `systemctl enable --now mupa-tcloud` (a auto-atualização só o reinicia depois, não o liga).
+3. Na unidade `produtos-imgs`: `Environment=TCLOUD_URL=https://tcloud.2-25-239-153.nip.io` (o mesmo host do bloco do Caddy), `systemctl daemon-reload` e só então `systemctl restart produtos-imgs` (sem o `daemon-reload` a variável não é lida). Esse endereço já é o padrão do link de senha; a variável é o lugar de trocar quando `tcloud.mupa.app` existir.
+4. Backup do `/etc/caddy/Caddyfile`, acrescentar `deploy/Caddyfile.tcloud`, `caddy validate --config /etc/caddy/Caddyfile` e só então `systemctl reload caddy` (atende ARGOS e CRM).
 5. Conferir `https://tcloud.2-25-239-153.nip.io/tcloud/v1/saude` → `{"ok":true}`.
 
 **Cuidados:** um worker só no gunicorn (o limite de tentativas fica em memória). Nenhum log de acesso pode gravar `?token=`: não ligar `--access-logfile` no gunicorn nem `log` nesse host do Caddy. **Pendente:** o log de acesso do próprio Mupa Brain (porta 5050) grava o `?token=` das imagens, e elas trafegam em HTTP sem cifra.

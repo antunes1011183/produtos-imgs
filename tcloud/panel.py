@@ -6,10 +6,12 @@ que vêm do computador da loja (máquina, versão do programa, erro) saem só co
 """
 import os
 import sqlite3
+import time
 
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import jwt_required
 
+from . import alerts
 from .control import VALIDADE_CONVITE, Controle
 from .prices import MAX_RECUSADAS, Precos, VersaoInvalida
 
@@ -64,9 +66,11 @@ def _horas(corpo: dict) -> int:
 
 # Existência
 
-def _cliente(controle: Controle, cliente_id: int):
-    if not any(c["id"] == cliente_id for c in controle.clientes()):
+def _cliente(controle: Controle, cliente_id: int) -> dict:
+    cliente = next((c for c in controle.clientes() if c["id"] == cliente_id), None)
+    if cliente is None:
         raise Falha(404, "Cliente não encontrado.")
+    return cliente
 
 
 def _loja(controle: Controle, loja_id: int) -> dict:
@@ -77,6 +81,12 @@ def _loja(controle: Controle, loja_id: int) -> dict:
 
 
 # Saída
+
+def _com_avisos(controle: Controle, cliente: dict, loja: dict) -> dict:
+    """A loja com `sem_sinal` e `arquivo_parado`, pelas mesmas regras dos avisos por WhatsApp."""
+    sinais = alerts.sinais(controle, cliente, loja, time.time())
+    return {**loja, "sem_sinal": bool(sinais["sinal"]), "arquivo_parado": bool(sinais["arquivo"])}
+
 
 def _reais(centavos: int | None) -> float | None:
     return None if centavos is None else centavos / 100
@@ -127,7 +137,8 @@ def criar_blueprint(data_dir: str, base_dir: str, tcloud_url: str) -> Blueprint:
     def listar_clientes():
         controle = controle_()
         return jsonify(clientes=[
-            {**c, "lojas": controle.lojas(c["id"]), "usuarios": controle.usuarios(c["id"])}
+            {**c, "lojas": [_com_avisos(controle, c, loja) for loja in controle.lojas(c["id"])],
+             "usuarios": controle.usuarios(c["id"])}
             for c in controle.clientes()])
 
     @rotas.route("/clientes", methods=["POST"])
@@ -194,6 +205,13 @@ def criar_blueprint(data_dir: str, base_dir: str, tcloud_url: str) -> Blueprint:
         link = f"{tcloud_url.rstrip('/')}/tcloud/v1/definir-senha?token={token}"
         return jsonify(link=link, expira_em_horas=VALIDADE_CONVITE // 3600), 201
 
+    @rotas.route("/usuarios/<int:usuario_id>/desativar", methods=["POST"])
+    @jwt_required()
+    def desativar_usuario(usuario_id):
+        if not controle_().desativar_usuario(usuario_id):
+            raise Falha(404, "Usuário não encontrado.")
+        return jsonify(ok=True)
+
     # A loja: programa, tabela e versões
 
     @rotas.route("/lojas/<int:loja_id>")
@@ -204,7 +222,8 @@ def criar_blueprint(data_dir: str, base_dir: str, tcloud_url: str) -> Blueprint:
         precos = Precos(data_dir, loja["cliente_id"])
         codigos = precos.codigos(loja_id)
         return jsonify(
-            loja=loja, programas=controle.programas(loja_id), versoes=precos.versoes(loja_id),
+            loja=_com_avisos(controle, _cliente(controle, loja["cliente_id"]), loja),
+            programas=controle.programas(loja_id), versoes=precos.versoes(loja_id),
             versao_atual=precos.versao_atual(loja_id), retida=precos.retida(loja_id),
             total=len(codigos), sem_foto=_sem_foto(base_dir, codigos))
 

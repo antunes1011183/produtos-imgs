@@ -168,11 +168,14 @@ Produto novo e mudança só de descrição não contam. A primeira carga nunca �
 o arquivo inteiro e para mudanças.
 
 Reenviar o mesmo arquivo enquanto ele está retido devolve a mesma `versao`. Um envio diferente
-substitui a retida. Depois de alguém **descartar** no painel, reenviar o mesmo arquivo cria outra
-retida: envie só quando o arquivo mudar.
+(de qualquer programa da loja) substitui a retida; um envio **recusado** não: a retida continua
+esperando. Depois de alguém **descartar** no painel, reenviar o mesmo arquivo cria outra retida: envie
+só quando o arquivo mudar.
 
-Se a resposta se perder (queda de rede), pode repetir o envio. O arquivo inteiro repetido não cria
-versão nova; mudanças repetidas depois de aplicadas respondem 409 e aí vai o arquivo inteiro.
+Se um envio ficar sem resposta (queda de rede), **repita-o antes de interpretar o próximo `sinal`**:
+sem a resposta o programa não sabe o número da versão, e um envio que foi aplicado pareceria uma
+restauração feita no painel. Repetir é seguro: o arquivo inteiro repetido não cria versão nova;
+mudanças repetidas depois de aplicadas respondem 409 e aí vai o arquivo inteiro.
 
 ### `POST /agente/mudancas` — só o que mudou
 
@@ -251,15 +254,22 @@ curl -X POST "$BASE/agente/sinal" -H "Authorization: Bearer $TOKEN" -H 'Content-
 | `retida` = o seu número | ainda esperando | nada |
 | `retida: null` e `versao_atual` = o número retido | confirmaram no painel | passa a usar o arquivo retido; `base` = esse número |
 | `retida: null` e `versao_atual` = a sua base | descartaram | continua como está |
+| `retida` = outro número | a sua foi substituída por um envio mais novo (por exemplo, de um segundo programa na mesma loja) | esquece o arquivo retido; mantém a tabela e a base, e só envia quando o arquivo mudar |
 
-Se `versao_atual` for outro número, alguém **restaurou** uma versão antiga no painel. Não há rota para
+Se `versao_atual` for outro número (nem a sua base, nem o número retido), alguém **restaurou** uma
+versão antiga no painel, ou outro programa da loja enviou. Não há rota para
 baixar a tabela da nuvem: a tabela local fica diferente até o arquivo mudar, quando as mudanças
 recebem 409 e vai o arquivo inteiro. Não reenvie só por causa disso, ou a restauração é desfeita na
 hora.
 
-A Mupa recebe um aviso por WhatsApp quando a loja fica 15 minutos sem sinal ou quando
-`arquivo_modificado_em` passa do prazo da loja (24 h por padrão). Sem esse campo, não há o segundo
-aviso. O painel mostra só as datas do último sinal e do arquivo, sem destacar atraso.
+A Mupa recebe um aviso por WhatsApp quando a loja fica 15 minutos sem sinal, quando há uma versão
+retida ou quando `arquivo_modificado_em` passa do prazo da loja (24 h por padrão; 0 desliga). Sem esse
+campo, não há o aviso de arquivo parado; uma data mais de 1 dia no futuro (relógio errado no
+computador) é ignorada. É um aviso por episódio, e o mesmo aviso nunca sai duas vezes em menos de
+1 hora (o que falhar no envio é tentado de novo depois disso). Quando o serviço que avisa reinicia, o
+"sem sinal" espera 15 minutos. A chave "Avisos do TCloud por WhatsApp" (painel: Configurações →
+Notificações) desliga todos. O painel destaca "Sem sinal" e "Arquivo parado" nas lojas, pelas mesmas
+regras, com a chave ligada ou não.
 
 Erros: 400, 401, 403, 413.
 
@@ -329,8 +339,9 @@ O leitor do servidor partiu dele (a conta do preço e a regra da promoção são
 | Busca sem zeros à esquerda | escolhe um quando há mais de um candidato; também descarta letras do código pedido | só se for um único; só tira espaços |
 | Preço de R$ 0,01 ou zero | mostra | não mostra |
 
-Também no programa (da especificação): a tabela local só troca quando o servidor aplica a versão; sem
-internet, aplicar a mesma regra dos 30% e segurar o arquivo suspeito até a conexão voltar.
+Também no programa (da especificação): ele espera o arquivo parar de mudar antes de ler; a tabela
+local só troca quando o servidor aplica a versão; sem internet, aplicar a mesma regra dos 30% e
+segurar o arquivo suspeito até a conexão voltar.
 
 ## Terminal de preço
 
@@ -396,6 +407,10 @@ Erros: 401, 403 `cliente_bloqueado`, 429 (só com credencial errada).
 Não é para o programa nem para o app: é o link que a Mupa gera no painel para o usuário do cliente
 criar a senha (10 caracteres ou mais, com letras e números, sem a parte antes do `@` do e-mail). Vale
 48 horas, um uso; gerar outro link invalida o anterior. Responde HTML: 200, ou 400 com a explicação.
+
+Definir a senha encerra as sessões de instalação que o usuário tinha abertas. No painel da Mupa,
+**Desativar** um usuário apaga a senha, os links e essas sessões: `/agente/entrar` passa a responder
+401, e um link novo reativa. Os programas já ativados continuam valendo até serem revogados.
 
 ```bash
 curl "$BASE/definir-senha?token=$CONVITE"

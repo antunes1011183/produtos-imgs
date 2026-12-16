@@ -1,13 +1,14 @@
 import os
 import re
 import tempfile
+import time
 import unittest
 
 from flask import Flask
 from flask_jwt_extended import JWTManager, create_access_token
 
 from tcloud import panel
-from tcloud.control import Controle
+from tcloud.control import Controle, ErroSenha
 from tcloud.prices import Precos
 from tests.tcloud.test_api_agente import SEGREDO, SENHA, arquivo, linhas
 
@@ -17,6 +18,7 @@ ROTAS = {
     ("PATCH", "/admin/tcloud/clientes/1"),
     ("POST", "/admin/tcloud/clientes/1/lojas"), ("PATCH", "/admin/tcloud/lojas/1"),
     ("POST", "/admin/tcloud/clientes/1/usuarios"), ("POST", "/admin/tcloud/usuarios/1/convite"),
+    ("POST", "/admin/tcloud/usuarios/1/desativar"),
     ("GET", "/admin/tcloud/lojas/1"),
     ("POST", "/admin/tcloud/lojas/1/versoes/1/confirmar"),
     ("POST", "/admin/tcloud/lojas/1/versoes/1/descartar"),
@@ -164,6 +166,21 @@ class CadastroTest(Base):
         mensagem = self.erro(409, "POST", f"/clientes/{b}/usuarios", {"email": " TI@A.com ", "nome": "Bia"})
         self.assertIn("e-mail", mensagem)
 
+    def test_desativar_usuario(self):
+        cli = self.cliente()
+        usuario = self.ok("POST", f"/clientes/{cli}/usuarios", {"email": "ti@a.com", "nome": "Ana"},
+                          status=201)["id"]
+        self.c.definir_senha(self.c.criar_convite(usuario), SENHA)
+        sessao = self.c.criar_sessao(usuario)
+        link = self.ok("POST", f"/usuarios/{usuario}/convite", status=201)["link"]
+
+        self.assertEqual(self.ok("POST", f"/usuarios/{usuario}/desativar"), {"ok": True})
+        self.assertFalse(self.ok("GET", "/clientes")["clientes"][0]["usuarios"][0]["tem_senha"])
+        self.assertIsNone(self.c.autenticar("ti@a.com", SENHA))
+        self.assertIsNone(self.c.consumir_sessao(sessao))
+        with self.assertRaises(ErroSenha):
+            self.c.definir_senha(link.split("token=")[1], SENHA)
+
     def test_bloquear_e_liberar_cliente(self):
         cli, _ = self.cenario()
         for ativo in (False, True):
@@ -207,6 +224,7 @@ class CadastroTest(Base):
                     ("PATCH", "/lojas/{}", {"nome": "X"}),
                     ("POST", "/clientes/{}/usuarios", {"email": "x@x.com", "nome": "X"}),
                     ("POST", "/usuarios/{}/convite", None),
+                    ("POST", "/usuarios/{}/desativar", None),
                     ("GET", "/lojas/{}", None),
                     ("POST", "/lojas/{}/versoes/1/confirmar", None),
                     ("GET", "/lojas/{}/versoes/1/recusadas", None),
@@ -217,6 +235,55 @@ class CadastroTest(Base):
                     ("GET", "/lojas/1/versoes/{}/recusadas", None)]:
                 with self.subTest(rota=rota.format(numero), metodo=metodo):
                     self.erro(404, metodo, rota.format(numero), corpo)
+
+
+class DestaqueTest(Base):
+    """Sem sinal e arquivo parado nas lojas, pelas mesmas regras dos avisos."""
+
+    HORA = 3600
+
+    def setUp(self):
+        super().setUp()
+        self.cli, self.loja = self.cenario()
+
+    def programa(self, sinal_ha, arquivo_ha):
+        agora = time.time()
+        programa, _ = self.c.criar_programa(self.loja, "PC")
+        self.c.registrar_sinal(programa, "1.0", agora - arquivo_ha, None, agora=agora - sinal_ha)
+        return programa
+
+    def destaques(self):
+        [cliente] = self.ok("GET", "/clientes")["clientes"]
+        [na_lista] = cliente["lojas"]
+        na_loja = self.ver(self.loja)["loja"]
+        chaves = ("sem_sinal", "arquivo_parado")
+        self.assertEqual([na_lista[c] for c in chaves], [na_loja[c] for c in chaves])
+        return tuple(na_loja[c] for c in chaves)
+
+    def test_sem_programa(self):
+        self.assertEqual(self.destaques(), (False, False))
+
+    def test_em_dia(self):
+        self.programa(sinal_ha=60, arquivo_ha=self.HORA)
+        self.assertEqual(self.destaques(), (False, False))
+
+    def test_sem_sinal(self):
+        self.programa(sinal_ha=self.HORA, arquivo_ha=30 * self.HORA)
+        self.assertEqual(self.destaques(), (True, False))  # calado: não dá para saber do arquivo
+
+    def test_arquivo_parado(self):
+        self.programa(sinal_ha=60, arquivo_ha=30 * self.HORA)
+        self.assertEqual(self.destaques(), (False, True))
+        self.ok("PATCH", f"/lojas/{self.loja}", {"horas_sem_atualizar": 0})
+        self.assertEqual(self.destaques(), (False, False))
+
+    def test_bloqueado_nao_destaca(self):
+        self.programa(sinal_ha=self.HORA, arquivo_ha=30 * self.HORA)
+        self.ok("PATCH", f"/lojas/{self.loja}", {"ativo": False})
+        self.assertEqual(self.destaques(), (False, False))
+        self.ok("PATCH", f"/lojas/{self.loja}", {"ativo": True})
+        self.ok("PATCH", f"/clientes/{self.cli}", {"ativo": False})
+        self.assertEqual(self.destaques(), (False, False))
 
 
 class VersaoTest(Base):

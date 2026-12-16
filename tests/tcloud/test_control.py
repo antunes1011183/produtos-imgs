@@ -25,6 +25,39 @@ class Base(unittest.TestCase):
         self.c.definir_senha(self.c.criar_convite(self.u, agora=agora), senha, agora=agora)
 
 
+class DesativarTest(Base):
+    def test_desativar_apaga_senha_convites_e_entradas(self):
+        self.definir()
+        convite = self.c.criar_convite(self.u, agora=1000)
+        sessao = self.c.criar_sessao(self.u, agora=1000)
+        self.assertIs(self.c.desativar_usuario(self.u), True)
+        self.assertIsNone(self.c.autenticar("ti@loja.com", SENHA))
+        self.assertFalse(self.c.usuarios(self.cli)[0]["tem_senha"])
+        self.assertIsNone(self.c.consumir_sessao(sessao, agora=1000))
+        with self.assertRaises(ErroSenha):
+            self.c.definir_senha(convite, SENHA, agora=1000)
+        self.definir()  # um link novo reativa
+        self.assertIsNotNone(self.c.autenticar("ti@loja.com", SENHA))
+
+    def test_desativar_nao_mexe_nos_outros(self):
+        outro = self.c.criar_usuario(self.cli, "b@loja.com", "B")
+        self.c.definir_senha(self.c.criar_convite(outro, agora=1000), SENHA, agora=1000)
+        sessao = self.c.criar_sessao(outro, agora=1000)
+        self.c.desativar_usuario(self.u)
+        self.assertIsNotNone(self.c.autenticar("b@loja.com", SENHA))
+        self.assertEqual(self.c.consumir_sessao(sessao, agora=1000)["id"], outro)
+
+    def test_desativar_usuario_que_nao_existe(self):
+        self.assertIs(self.c.desativar_usuario(999), False)
+
+    def test_senha_nova_encerra_as_entradas_abertas(self):
+        outro = self.c.criar_usuario(self.cli, "b@loja.com", "B")
+        minha, dele = self.c.criar_sessao(self.u, agora=1000), self.c.criar_sessao(outro, agora=1000)
+        self.definir()
+        self.assertIsNone(self.c.consumir_sessao(minha, agora=1000))
+        self.assertIsNotNone(self.c.consumir_sessao(dele, agora=1000))
+
+
 class CadastroTest(Base):
     def test_listas(self):
         [cli] = self.c.clientes()

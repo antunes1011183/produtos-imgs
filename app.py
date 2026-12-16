@@ -982,6 +982,7 @@ def _descrever_acao(metodo, caminho, dados):
         (r'^/admin/tcloud/clientes/(\d+)/lojas$', 'TCloud: criou uma loja no cliente #{0}'),
         (r'^/admin/tcloud/clientes/(\d+)/usuarios$', 'TCloud: criou um usuário no cliente #{0}'),
         (r'^/admin/tcloud/usuarios/(\d+)/convite$', 'TCloud: gerou link de senha do usuário #{0}'),
+        (r'^/admin/tcloud/usuarios/(\d+)/desativar$', 'TCloud: desativou o usuário #{0}'),
         (r'^/admin/tcloud/lojas/(\d+)$', 'TCloud: alterou a loja #{0}'),
         (r'^/admin/tcloud/lojas/(\d+)/versoes/(\d+)/(confirmar|descartar|restaurar)$',
          'TCloud: loja #{0}, versão {1}: {2}'),
@@ -4251,6 +4252,12 @@ def configuracoes():
             set_config('WHATSAPP_ATIVO', str(enabled).lower())
             return jsonify({'message': f'WHATSAPP_ATIVO = {enabled}', 'saved': True})
 
+        elif action == 'toggle_tcloud_avisos_ativo':
+            val = data.get('TCLOUD_AVISOS_ATIVO')
+            enabled = (val == 'true' or val is True)
+            set_config('TCLOUD_AVISOS_ATIVO', str(enabled).lower())
+            return jsonify({'message': f'TCLOUD_AVISOS_ATIVO = {enabled}', 'saved': True})
+
         elif action == 'save_cosmos_tokens':
             bruto = (data.get('cosmos_tokens') or '').strip()
             tokens = [t.strip() for t in bruto.splitlines() if t.strip()]
@@ -4293,6 +4300,7 @@ def configuracoes():
         'cosmos_tokens_full': '\n'.join(_lista_tokens_cosmos()),
         'cosmos_status': cosmos_status,
         'notificacoes': {chave: cfg.get(chave, '') for chave in NOTIFICACAO_CONFIG_KEYS},
+        'tcloud_avisos_ativo': cfg.get('TCLOUD_AVISOS_ATIVO', 'true') == 'true',
         'use_openai': cfg.get('USE_OPENAI_SUGESTIONS', 'true') == 'true',
         'rembg_enabled': cfg.get('REMBG_ENABLED', 'false') == 'true',
         'busca_imagem_online_ativa': cfg.get('BUSCA_IMAGEM_ONLINE_ATIVA', 'true') == 'true',
@@ -4329,6 +4337,7 @@ def api_config():
         'login_2fa_destino': _mascarar_email((cfg.get('LOGIN_2FA_DESTINO') or '').strip() or LOGIN_2FA_DESTINO_PADRAO),
         'login_2fa_destino_cfg': (cfg.get('LOGIN_2FA_DESTINO') or '').strip(),
         'login_2fa_remetente': (cfg.get('LOGIN_2FA_REMETENTE') or '').strip(),
+        'tcloud_avisos_ativo': cfg.get('TCLOUD_AVISOS_ATIVO', 'true') == 'true',
         'use_openai': cfg.get('USE_OPENAI_SUGESTIONS', 'true') == 'true',
         'rembg_enabled': cfg.get('REMBG_ENABLED', 'false') == 'true',
         'busca_imagem_online_ativa': cfg.get('BUSCA_IMAGEM_ONLINE_ATIVA', 'true') == 'true',
@@ -8054,7 +8063,9 @@ def _iniciar_agendador_atualizacao():
 def _iniciar_agendador_tcloud():
     """Thread em segundo plano que confere a cada minuto os avisos do TCloud (loja sem sinal,
     versão retida, arquivo parado; ver tcloud/alerts.py) e manda os novos por WhatsApp. O que não
-    for enviado volta na próxima volta."""
+    for enviado volta depois de 1 hora. TCLOUD_AVISOS_ATIVO (Config, default 'true') desliga."""
+    inicio = time.time()  # nos primeiros 15 minutos o "sem sinal" não é avisado (ver alerts.py)
+
     def _enviar(texto):
         with app.app_context():
             _enviar_texto_whatsapp(texto)
@@ -8062,7 +8073,9 @@ def _iniciar_agendador_tcloud():
     def _loop():
         while True:
             try:
-                tcloud_alerts.avisar(TCLOUD_DATA_DIR, _enviar)
+                with app.app_context():
+                    ligado = _ler_todas_config().get('TCLOUD_AVISOS_ATIVO', 'true') == 'true'
+                tcloud_alerts.avisar(TCLOUD_DATA_DIR, _enviar, inicio=inicio, ligado=ligado)
             except Exception as e:
                 logging.error(f"Erro no loop dos avisos do TCloud: {e}")
             time.sleep(60)
@@ -8073,7 +8086,7 @@ def _iniciar_agendador_tcloud():
 # Mupa TCloud: só as rotas do painel (/admin/tcloud). A API das lojas é outro processo (tcloud_server.py).
 TCLOUD_DATA_DIR = os.path.join(BASE_DIR, 'instance', 'tcloud')
 app.register_blueprint(tcloud_panel.criar_blueprint(
-    TCLOUD_DATA_DIR, BASE_DIR, os.getenv('TCLOUD_URL', 'https://tcloud.mupa.app')))
+    TCLOUD_DATA_DIR, BASE_DIR, os.getenv('TCLOUD_URL', 'https://tcloud.2-25-239-153.nip.io')))
 
 
 if __name__ == '__main__':

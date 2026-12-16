@@ -13,6 +13,9 @@ WorkingDirectory=/opt/produtos-imgs
 ExecStart=/opt/produtos-imgs/venv/bin/python -m gunicorn --workers 1 --threads 16 --timeout 120 --bind 127.0.0.1:5070 tcloud_server:app
 Restart=always
 RestartSec=5
+# Teto de memória: a API divide o servidor com o Mupa Brain e um envio grande gasta centenas de MB
+# (a API processa no máximo dois ao mesmo tempo).
+MemoryMax=1536M
 # Endereço do Mupa Brain nas URLs de foto e arte.
 Environment=TCLOUD_IMAGENS_BASE=http://2.25.239.153:5050
 # O segredo JWT é o do Mupa Brain (instance/jwt_secret.key). Se a unidade produtos-imgs definir
