@@ -46,7 +46,9 @@ import json
 from io import BytesIO
 from texto_utils import reparar_mojibake
 import fundo_produto
+from tcloud import alerts as tcloud_alerts
 from tcloud import panel as tcloud_panel
+from tcloud.servico import reiniciar_tcloud
 
 # Quando compilado com PyInstaller (`sys.frozen`), __file__ e o cwd herdado do processo que
 # lançou o .exe (ex.: o NSSM, ou um duplo-clique) não são confiáveis como base pra caminhos
@@ -8013,6 +8015,7 @@ def _verificar_e_aplicar_atualizacao_github():
         except Exception as e:
             logging.warning(f"Não foi possível notificar a atualização por WhatsApp: {e}")
 
+        reiniciar_tcloud()  # processo à parte: sem isto segue com o código antigo
         os.execv(sys.executable, [sys.executable] + sys.argv)
     except Exception as e:
         logging.error(f"Erro no verificador de atualização automática: {e}")
@@ -8048,9 +8051,29 @@ def _iniciar_agendador_atualizacao():
     threading.Thread(target=_loop, daemon=True).start()
 
 
+def _iniciar_agendador_tcloud():
+    """Thread em segundo plano que confere a cada minuto os avisos do TCloud (loja sem sinal,
+    versão retida, arquivo parado; ver tcloud/alerts.py) e manda os novos por WhatsApp. O que não
+    for enviado volta na próxima volta."""
+    def _enviar(texto):
+        with app.app_context():
+            _enviar_texto_whatsapp(texto)
+
+    def _loop():
+        while True:
+            try:
+                tcloud_alerts.avisar(TCLOUD_DATA_DIR, _enviar)
+            except Exception as e:
+                logging.error(f"Erro no loop dos avisos do TCloud: {e}")
+            time.sleep(60)
+
+    threading.Thread(target=_loop, daemon=True).start()
+
+
 # Mupa TCloud: só as rotas do painel (/admin/tcloud). A API das lojas é outro processo (tcloud_server.py).
+TCLOUD_DATA_DIR = os.path.join(BASE_DIR, 'instance', 'tcloud')
 app.register_blueprint(tcloud_panel.criar_blueprint(
-    os.path.join(BASE_DIR, 'instance', 'tcloud'), BASE_DIR, os.getenv('TCLOUD_URL', 'https://tcloud.mupa.app')))
+    TCLOUD_DATA_DIR, BASE_DIR, os.getenv('TCLOUD_URL', 'https://tcloud.mupa.app')))
 
 
 if __name__ == '__main__':
@@ -8060,6 +8083,7 @@ if __name__ == '__main__':
     _iniciar_agendador_resumo()
     _iniciar_agendador_status_horario()
     _iniciar_agendador_atualizacao()
+    _iniciar_agendador_tcloud()
     _iniciar_worker_fila_arte()
     # debug=True usa o reloader do Werkzeug, que re-executa o processo (sys.executable + argv)
     # pra vigiar mudança de arquivo — dentro de um .exe compilado (PyInstaller) isso reabre o
