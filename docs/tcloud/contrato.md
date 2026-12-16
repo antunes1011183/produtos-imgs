@@ -257,9 +257,9 @@ baixar a tabela da nuvem: a tabela local fica diferente até o arquivo mudar, qu
 recebem 409 e vai o arquivo inteiro. Não reenvie só por causa disso, ou a restauração é desfeita na
 hora.
 
-O painel avisa (e a Mupa recebe mensagem) quando a loja fica 15 minutos sem sinal ou quando
+A Mupa recebe um aviso por WhatsApp quando a loja fica 15 minutos sem sinal ou quando
 `arquivo_modificado_em` passa do prazo da loja (24 h por padrão). Sem esse campo, não há o segundo
-aviso.
+aviso. O painel mostra só as datas do último sinal e do arquivo, sem destacar atraso.
 
 Erros: 400, 401, 403, 413.
 
@@ -380,7 +380,14 @@ As imagens vêm em `http://`: o app precisa permitir tráfego sem cifra para ess
 
 - O `?token=` vale **1 hora** e muda a cada consulta. Baixe logo; guarde a imagem em cache pelo
   caminho **sem** o token. Não grave a URL com o token em log.
-- O Mupa Brain limita o download de fotos a 600 por minuto por loja (status 429).
+- **A imagem muda sem o caminho mudar** (arte trocada ou refeita, foto errada ou imprópria
+  substituída). Guarde o `ETag` e o `Last-Modified` junto da cópia e revalide com `If-None-Match` /
+  `If-Modified-Since`, sempre na URL da consulta mais recente (o token antigo vence): **304** = a cópia
+  continua valendo; 200 = troque. O servidor deixa reaproveitar sem perguntar por 2 minutos
+  (`Cache-Control: max-age=120`).
+- `foto_url` ou `arte_url` `null`: **apague** a cópia guardada daquela imagem e não a mostre.
+- O Mupa Brain limita o download de fotos a 600 por minuto por loja (status 429). Revalidação (com um
+  dos dois cabeçalhos) não conta.
 
 Erros: 401, 403 `cliente_bloqueado`, 429 (só com credencial errada).
 
