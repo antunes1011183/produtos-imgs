@@ -58,6 +58,12 @@ class PrecoTest(PrecoBase):
         r = self.preco("3")
         self.assertEqual((r["preco"], r["exibir_preco"]), (0.02, True))
 
+    def test_promocao_e_clube_de_um_centavo_nao_aparecem(self):
+        self.carregar(self.cli_a, self.loja_a, [f"{EAN}|Leite Condensado|5,49|0,01|0,01"])
+        r = self.preco(EAN)
+        self.assertEqual((r["preco"], r["preco_promocional"], r["preco_clube"], r["exibir_preco"]),
+                         (5.49, None, None, True))
+
     def test_nao_encontrado(self):
         self.assertEqual(self.preco("7891000999999"), {"encontrado": False})
         # loja que nunca mandou arquivo
@@ -93,24 +99,25 @@ class ImagensTest(PrecoBase):
 
     def test_foto_so_com_ean_valido(self):
         ruim = "7891000100104"  # dígito verificador errado
+        internos = ("0000000000000", "0000000000017", "2000000012346")  # dígito certo, mas não é produto
         self.carregar(self.cli_a, self.loja_a,
-                      [f"{EAN}|Leite|5,49||", "123|Interno|1,00||", f"{ruim}|Outro|1,00||"])
-        for codigo in (EAN, "123", ruim):
+                      [f"{EAN}|Leite|5,49||", "123|Interno|1,00||", f"{ruim}|Outro|1,00||",
+                       *(f"{codigo}|Interno|1,00||" for codigo in internos)])
+        for codigo in (EAN, "123", ruim, *internos):
             self.criar(f"processed_images/{codigo}.png")
             self.criar(f"artes_geradas/{codigo}.webp")
         r = self.preco(EAN)
         self.assertImagem(r["foto_url"], f"processed_images/{EAN}.png")
         self.assertImagem(r["arte_url"], f"artes_geradas/{EAN}.webp")
-        for codigo in ("123", ruim):
+        for codigo in ("123", ruim, *internos):
             r = self.preco(codigo)
             self.assertEqual((r["foto_url"], r["arte_url"]), (None, None), codigo)
 
     def test_vale_o_codigo_do_erp_e_nao_o_digitado(self):
-        # o terminal manda um EAN-8 válido, mas o produto é o código interno "17"
-        self.carregar(self.cli_a, self.loja_a, ["17|Interno|1,00||"])
-        self.criar("processed_images/00000017.png")
-        r = self.preco("00000017")
-        self.assertEqual((r["codigo"], r["foto_url"]), ("17", None))
+        self.criar(f"processed_images/{EAN}.png")
+        r = self.preco(f"000000{EAN}")  # zeros demais para ser um EAN, mas acha o produto
+        self.assertEqual(r["codigo"], EAN)
+        self.assertImagem(r["foto_url"], f"processed_images/{EAN}.png")
 
     def test_orientacao_da_arte(self):
         self.criar(f"artes_geradas/{EAN}.webp")
@@ -169,8 +176,17 @@ class CredencialDoTerminalTest(PrecoBase):
 
 class EanTest(unittest.TestCase):
     def test_validos(self):
-        for codigo in ("96385074", "036000291452", EAN, "17891000100100"):
+        # o último é um EAN-8 completado com zeros até 13
+        for codigo in ("96385074", "036000291452", EAN, "4006381333931", "17891000100100", "0000096385074"):
             self.assertTrue(catalog.ean_valido(codigo), codigo)
+
+    def test_zerados_e_de_uso_interno_da_loja(self):
+        """O dígito verificador está certo em todos: são códigos que a própria loja cria."""
+        for codigo in ("00000000", "0000000000000", "00000000000000", "0000000000017", "0000001234565",
+                       "2000000012346", "0200000012342", "0400000012346",  # 13 dígitos
+                       "200000012342", "400000012346",  # UPC-A
+                       "20001230"):  # EAN-8
+            self.assertFalse(catalog.ean_valido(codigo), codigo)
 
     def test_invalidos(self):
         for codigo in ("", "123", "96385075", "7891000100104", "0000000000000000", "36000291452", "789100010010a",

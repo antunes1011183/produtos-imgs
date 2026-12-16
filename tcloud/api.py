@@ -323,8 +323,8 @@ def preco(codigo):
         token = create_access_token(identity=f"tcloud-loja-{loja_id}", additional_claims={"tipo": "terminal"},
                                     expires_delta=VALIDADE_IMAGEM)
 
-    def reais(centavos):
-        return centavos / 100 if exibir and centavos is not None else None
+    def reais(centavos):  # um centavo é marcação em qualquer dos três preços
+        return centavos / 100 if exibir and centavos is not None and centavos > 1 else None
 
     def url(caminho):
         return f"{tcloud.imagens_base}/{caminho}?token={token}" if caminho else None
