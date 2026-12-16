@@ -137,6 +137,26 @@ class ArquivoTest(Base):
         self.sinal(self.prog, arquivo=self.agora - 25 * HORA)
         self.assertEqual(self.pendentes(), [])
 
+    def alternar(self, arquivo_do_antigo, arquivo_do_novo):
+        """Dois programas vivos na loja, cada hora um fala por último; devolve o que foi mandado."""
+        novo, _ = self.programa(maquina="PC-02")
+        datas = {self.prog: arquivo_do_antigo, novo: arquivo_do_novo}
+        for programa, data in datas.items():
+            self.sinal(programa, arquivo=data)
+        enviados = []
+        for minuto in range(10):
+            programa = (self.prog, novo)[minuto % 2]
+            self.sinal(programa, minuto * MIN, arquivo=datas[programa])
+            alerts.avisar(self.d, enviados.append, self.agora + minuto * MIN)
+        return enviados
+
+    def test_dois_programas_um_com_arquivo_novo_nao_avisa(self):
+        self.assertEqual(self.alternar(self.agora - 30 * HORA, self.agora - HORA), [])
+
+    def test_dois_programas_com_arquivo_parado_avisam_uma_vez(self):
+        [texto] = self.alternar(self.agora - 30 * HORA, self.agora - 26 * HORA)
+        self.assertIn("não muda", texto)
+
     def test_programa_calado_so_avisa_a_falta_de_sinal(self):
         self.sinal(self.prog, arquivo=self.agora)
         [alerta] = self.pendentes(30 * HORA)

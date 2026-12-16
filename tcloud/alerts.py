@@ -58,23 +58,26 @@ def _situacao(controle: Controle, data_dir: str, cliente: dict, loja: dict, agor
             f"Mupa TCloud: a {quem} tem uma versão de preços retida, esperando confirmação no painel. "
             "A tabela anterior continua valendo.")
 
-    # Vale o programa que falou por último: os de instalações antigas ficam calados para sempre.
+    # Basta um programa respondendo: os de instalações antigas ficam calados para sempre.
     programas = [p for p in controle.programas(loja["id"]) if not p["revogado"]]
     if not programas:
         situacao["sinal"] = situacao["arquivo"] = False
         return situacao
-    programa = max(programas, key=_ultima_vez)
-    calado = agora - _ultima_vez(programa) > SEM_SINAL
+    calado = agora - max(map(_ultima_vez, programas)) > SEM_SINAL
     situacao["sinal"] = calado and f"Mupa TCloud: o programa da {quem} está sem sinal há mais de 15 minutos."
 
+    # A data mais nova entre os programas que estão respondendo: se olhasse só o último a falar, dois
+    # vivos na mesma loja fariam o aviso ir e voltar.
     horas = loja["horas_sem_atualizar"]
-    modificado = programa["arquivo_modificado_em"]  # vem do computador da loja: pode ser qualquer número
+    datas = [p["arquivo_modificado_em"] for p in programas if agora - _ultima_vez(p) <= SEM_SINAL]
+    # A data vem do computador da loja: pode ser qualquer número.
+    datas = [d for d in datas if d is not None and 0 < d < math.inf]
     if horas <= 0:
         situacao["arquivo"] = False
-    elif calado or modificado is None or not 0 < modificado < math.inf:
+    elif not datas:
         situacao["arquivo"] = None
     else:
-        situacao["arquivo"] = agora - modificado > horas * 3600 and (
+        situacao["arquivo"] = agora - max(datas) > horas * 3600 and (
             f"Mupa TCloud: o arquivo de preços da {quem} não muda há mais de {horas} h.")
     return situacao
 
