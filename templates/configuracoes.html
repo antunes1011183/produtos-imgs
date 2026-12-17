@@ -1022,6 +1022,25 @@
         .prompt-box { width: 100%; min-height: 280px; font-family: monospace; font-size: 0.78rem; line-height: 1.5; resize: vertical; }
         .prompt-passos { font-size: 0.82rem; color: var(--muted); margin: 0 0 0.85rem; padding-left: 1.2rem; }
         .prompt-passos li { margin-bottom: 0.25rem; }
+
+        /* ===== Aba TCloud ===== */
+        .tc-clientes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 1.1rem; align-items: start; }
+        .tc-clientes > .card { min-width: 0; margin: 0; }
+        .tc-clientes > .empty-state { grid-column: 1 / -1; }
+        #tab-tcloud .quarentena-card-badge { white-space: nowrap; }
+        #tab-tcloud .card h2, #tab-tcloud .card h3 { flex-wrap: wrap; }
+        #tab-tcloud .tc-nome { min-width: 0; overflow-wrap: anywhere; }
+        .tc-item { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.5rem 0; border-bottom: 1px solid var(--border); font-size: 0.85rem; }
+        .tc-nota { font-size: 0.8rem; color: var(--muted); margin: 0 0 0.7rem; overflow-wrap: anywhere; }
+        .tc-linha { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
+        .tc-linha input { flex: 1; min-width: 140px; }
+        .tc-tabela { overflow-x: auto; }
+        /* Texto livre (máquina, erro, descrição, linha recusada) quebra dentro da célula; a tabela
+           é que rola para o lado, não a página. */
+        .tc-livre { min-width: 150px; max-width: 380px; overflow-wrap: anywhere; white-space: pre-wrap; }
+        .tc-acoes { display: flex; flex-wrap: wrap; gap: 0.35rem; min-width: 110px; }
+        .tc-aviso { margin-bottom: 1.1rem; padding: 0.7rem 0.9rem; border-radius: 8px; border: 1px solid #fcd34d; background: #fef3c7; color: #92400e; font-size: 0.85rem; }
+        html[data-theme="dark"] #tab-tcloud .alert-error { color: #fecaca; border-color: #7f1d1d; }
     </style>
 </head>
 <body>
@@ -1155,6 +1174,10 @@
             <button class="nav-tab" data-tab="artes" data-title="Artes Publicitárias" data-subtitle="Todas as artes já criadas e envio de arte própria por EAN">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
                 Artes <span class="badge" id="artes-badge-sidebar" style="display:none;"></span>
+            </button>
+            <button class="nav-tab" data-tab="tcloud" data-title="TCloud" data-subtitle="Preços das lojas na nuvem: clientes, lojas, versões e terminais">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+                TCloud
             </button>
             <button class="nav-tab" data-tab="acessos" data-title="Acessos" data-subtitle="Usuários do painel e log de quem entrou e o que fez">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -1401,6 +1424,16 @@
                     <div class="form-row" style="flex-direction:row; gap:0.6rem; align-items:center; flex-wrap:wrap; margin-top:0.5rem;">
                         <button class="btn btn-primary" id="btn-save-notificacoes">Salvar configurações</button>
                         <button class="btn btn-secondary" id="btn-testar-resumo">Enviar resumo agora (teste)</button>
+                    </div>
+                </div>
+                <div class="card">
+                    <h2>Avisos do TCloud</h2>
+                    <div class="toggle-row">
+                        <div class="toggle-label">
+                            <span class="name">Avisos do TCloud por WhatsApp</span>
+                            <span class="desc">Loja sem sinal, versão de preços retida e arquivo parado. Não depende do resumo diário acima. Usa o número configurado na aba "WhatsApp".</span>
+                        </div>
+                        <div class="toggle" id="toggle-tcloud-avisos" data-key="TCLOUD_AVISOS_ATIVO"></div>
                     </div>
                 </div>
                 </div><!-- /config-section: notificacoes -->
@@ -2149,6 +2182,96 @@
                 </div><!-- /artes-view-prompt -->
             </div>
 
+            <div id="tab-tcloud" class="tab-content" style="display:none;">
+                <!-- Links de senha e credenciais recém-gerados: aparecem só uma vez, por isso ficam
+                     aqui, fora das duas telas, até serem fechados -->
+                <div id="tc-segredos"></div>
+                <!-- Nível 1: clientes, com as lojas e os usuários de cada um -->
+                <div id="tc-clientes-view">
+                    <div class="card">
+                        <h2>Novo cliente</h2>
+                        <form class="tc-linha" id="tc-form-cliente" style="margin-top:0;">
+                            <input type="text" id="tc-cliente-nome" placeholder="Nome do cliente" aria-label="Nome do cliente" autocomplete="off" required>
+                            <button class="btn btn-primary">Criar cliente</button>
+                        </form>
+                    </div>
+                    <div id="alert-tcloud"></div>
+                    <div id="tc-clientes" class="tc-clientes"><div class="empty-state">Carregando...</div></div>
+                </div>
+
+                <!-- Nível 2: uma loja -->
+                <div id="tc-loja-view" style="display:none;">
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-tc-voltar" style="margin-bottom:0.85rem;">← Clientes</button>
+                    <div id="alert-tc-loja"></div>
+                    <div class="card">
+                        <h2><span class="tc-nome" id="tc-loja-nome">—</span> <span id="tc-loja-selo"></span></h2>
+                        <p class="tc-nota" id="tc-loja-cliente"></p>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-tc-loja-ativo" style="display:none;"></button>
+                    </div>
+                    <div class="tc-aviso" id="tc-retida-aviso" style="display:none;"></div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:0.75rem; margin-bottom:1.1rem;">
+                        <div class="card stat-tile" style="--tone: var(--accent);"><div class="value" id="tc-total">—</div><div class="label">Produtos na tabela</div></div>
+                        <div class="card stat-tile" style="--tone: var(--danger);"><div class="value" id="tc-sem-foto">—</div><div class="label">Sem foto</div></div>
+                        <div class="card stat-tile" style="--tone: var(--success);"><div class="value" id="tc-versao-atual">—</div><div class="label">Versão atual</div></div>
+                        <div class="card stat-tile" style="--tone: var(--warn);"><div class="value" id="tc-retida">—</div><div class="label">Versão retida</div></div>
+                    </div>
+                    <div class="card">
+                        <h2>Programa da loja</h2>
+                        <div class="tc-tabela">
+                            <table>
+                                <thead><tr><th>Máquina</th><th>Versão</th><th>Último sinal</th><th>Arquivo do ERP</th><th>Erro</th><th></th></tr></thead>
+                                <tbody id="tc-programas"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div class="card">
+                        <h2>Versões recebidas</h2>
+                        <div class="tc-tabela">
+                            <table>
+                                <thead><tr><th>Versão</th><th>Recebida em</th><th>Situação</th><th>Produtos</th><th>Novos</th><th>Alterados</th><th>Removidos</th><th>Recusadas</th><th></th></tr></thead>
+                                <tbody id="tc-versoes"></tbody>
+                            </table>
+                        </div>
+                        <div id="tc-recusadas" style="display:none;">
+                            <h3 id="tc-recusadas-titulo"></h3>
+                            <p class="tc-nota" id="tc-recusadas-nota"></p>
+                            <div class="tc-tabela" style="max-height:320px; overflow:auto;">
+                                <table>
+                                    <thead><tr><th>Linha</th><th>Conteúdo</th><th>Motivo</th></tr></thead>
+                                    <tbody id="tc-recusadas-linhas"></tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="card">
+                        <h2>Consulta de preço</h2>
+                        <form class="tc-linha" id="tc-form-busca" style="margin:0 0 0.6rem;">
+                            <input type="text" id="tc-busca" placeholder="Código ou descrição" aria-label="Código ou descrição" autocomplete="off">
+                            <button class="btn btn-primary">Buscar</button>
+                        </form>
+                        <div class="tc-tabela">
+                            <table>
+                                <thead><tr><th>Código</th><th>Descrição</th><th>Preço</th><th>Promoção</th><th>Clube</th><th>Atualizado em</th></tr></thead>
+                                <tbody id="tc-produtos"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div class="card">
+                        <h2>Credencial do terminal</h2>
+                        <p class="tc-nota">Uma por loja, informada na configuração do app. Gerar outra cancela a anterior.</p>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-tc-credencial">Gerar credencial</button>
+                    </div>
+                    <div class="card">
+                        <h2>Aviso de arquivo parado</h2>
+                        <p class="tc-nota">Horas que o arquivo do ERP pode ficar sem mudar antes de gerar aviso. 0 desliga.</p>
+                        <form class="tc-linha" id="tc-form-horas" style="margin-top:0;" novalidate>
+                            <input type="number" id="tc-horas" min="0" max="720" step="1" aria-label="Horas sem atualizar" style="flex:0 1 140px;">
+                            <button class="btn btn-secondary btn-sm">Salvar</button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+
             <div id="tab-acessos" class="tab-content" style="display:none;">
                 <div class="card">
                     <h2>Usuários do painel</h2>
@@ -2830,6 +2953,7 @@ function mostrarApp() {
 }
 
 function mostrarTelaLogin() {
+    tcSair();
     $('#app-shell').style.display = 'none';
     $('#login-screen').style.display = 'flex';
 }
@@ -2975,6 +3099,7 @@ $$('.nav-tab').forEach(btn => {
         if (tab === 'quarentena') loadQuarentena(1);
         if (tab === 'auditoria') iniciarAuditoriaTab();
         if (tab === 'artes') loadArtes(1);
+        if (tab === 'tcloud') loadTcloud();
         if (tab === 'acessos') { loadUsuarios(); loadLogs(1); }
         if (tab === 'whatsapp') loadWhatsapp();
 
@@ -3063,6 +3188,7 @@ async function loadConfig() {
         $('#notif-resumo-destinatarios').value = notif.RESUMO_DESTINATARIOS || '';
         setToggle('toggle-resumo-ativo', notif.RESUMO_ATIVO === 'true');
         setToggle('toggle-whatsapp-ativo', notif.WHATSAPP_ATIVO === 'true');
+        setToggle('toggle-tcloud-avisos', cfg.tcloud_avisos_ativo);
 
         updateOpenAIStatus(cfg.openai_key_full || '');
         updateGeminiStatus(cfg.gemini_key_full || '');
@@ -4554,6 +4680,425 @@ $('#btn-logs-filtrar').addEventListener('click', () => loadLogs(1));
 $('#logs-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadLogs(1); });
 $('#btn-logs-prev').addEventListener('click', () => { if (logsPage > 1) loadLogs(logsPage - 1); });
 $('#btn-logs-next').addEventListener('click', () => { if (logsPage < logsTotalPages) loadLogs(logsPage + 1); });
+
+// ===== Aba TCloud =====
+// Nomes de cliente, loja e usuário, descrições, linhas recusadas e o que o programa da loja informa
+// (máquina, versão, erro) vêm de fora: só entram na tela por tcTxt (escHtml) ou textContent, e
+// nunca dentro de atributo de evento.
+let tcClientes = [];   // última resposta de GET /clientes
+let tcLojaId = null;   // loja aberta; null = lista de clientes
+let tcLoja = null;     // última resposta de GET /lojas/<id>
+let tcTela = 0;        // muda a cada troca de tela: resposta atrasada de outra loja é descartada
+let tcBusca = 0;       // idem para a busca de preço
+
+const tcTxt = (v) => escHtml(String(v ?? ''));
+const tcNum = (v) => Number(v || 0).toLocaleString('pt-BR');
+const tcReais = (v) => (v === null || v === undefined) ? '—' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const tcSelo = (texto, cor) => `<span class="quarentena-card-badge ${cor}">${texto}</span>`;  // texto sempre fixo
+const tcCurto = (texto) => String(texto ?? '').slice(0, 80);  // para as caixas de confirm()
+const tcAlertas = (loja) => [loja.sem_sinal && tcSelo('Sem sinal', 'pendente'),
+    loja.arquivo_parado && tcSelo('Arquivo parado', 'pendente')].filter(Boolean).join(' ');
+const tcLinhaVazia = (colunas, texto) => `<tr><td colspan="${colunas}" style="color:var(--muted);">${texto}</td></tr>`;
+
+function tcData(segundos) {  // o servidor manda segundos; a data do arquivo vem do computador da loja
+    if (segundos === null || segundos === undefined) return '—';
+    const data = new Date(segundos * 1000);
+    return isNaN(data.getTime()) ? '—' : data.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+}
+
+async function tcApi(caminho, metodo = 'GET', corpo) {
+    const sessao = token;
+    const opcoes = { method: metodo, headers: { ...authHeaders() } };
+    if (corpo !== undefined) {
+        opcoes.headers['Content-Type'] = 'application/json';
+        opcoes.body = JSON.stringify(corpo);
+    }
+    const res = await fetch('/admin/tcloud' + caminho, opcoes);
+    const d = await res.json().catch(() => ({}));
+    // Saiu do painel com o pedido no ar: a resposta (pode trazer credencial ou link) não vai para a tela.
+    if (token !== sessao) throw new Error('A sessão foi encerrada.');
+    if (!res.ok) throw new Error(d.message || d.msg || `Erro ${res.status}.`);
+    return d;
+}
+
+// Roda a ação com o botão travado (sem clique duplo) e mostra o erro.
+async function tcExecutar(botao, acao) {
+    if (botao) botao.disabled = true;
+    try { await acao(); }
+    catch (e) { toast(e.message, 'error'); }
+    finally { if (botao) botao.disabled = false; }
+}
+
+async function tcCopiar(campo) {
+    if (await copiarTexto(campo.value)) toast('Copiado', 'success');
+    else { campo.select(); toast('Selecionei o texto: use Ctrl+C', 'error'); }
+}
+
+// Os textos `titulo` e `nota` são fixos; `para` leva nomes e e-mail e passa por tcTxt.
+function tcMostrarSegredo(chave, titulo, para, valor, nota) {
+    let cartao = $(`#tc-segredos [data-chave="${chave}"]`);
+    if (!cartao) {
+        cartao = document.createElement('div');
+        cartao.className = 'card';
+        cartao.dataset.chave = chave;
+        $('#tc-segredos').prepend(cartao);
+    }
+    cartao.innerHTML = `<h2>${titulo}</h2>
+        <p class="tc-nota">${tcTxt(para)}</p>
+        <div class="tc-linha" style="margin-top:0;">
+            <input type="text" readonly aria-label="${titulo}" style="font-family:monospace; font-size:0.78rem;">
+            <button type="button" class="btn btn-primary btn-sm" data-acao="copiar">Copiar</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-acao="fechar">Fechar</button>
+        </div>
+        <p class="tc-nota" style="margin:0.5rem 0 0;">${nota}</p>`;
+    cartao.querySelector('input').value = valor;
+    if ($('#tab-tcloud').style.display === 'none') toast(`${titulo}: está na aba TCloud`, 'success');
+    else cartao.scrollIntoView({ block: 'nearest' });
+}
+
+function tcFecharSegredo(chave) {
+    $(`#tc-segredos [data-chave="${chave}"]`)?.remove();
+}
+
+// Ao sair do painel: nada de segredo na página, e o que ainda estiver no ar é descartado.
+function tcSair() {
+    $('#tc-segredos').innerHTML = '';
+    tcTela++;
+}
+
+$('#tc-segredos').addEventListener('click', (e) => {
+    const botao = e.target.closest('button[data-acao]');
+    if (!botao) return;
+    const cartao = botao.closest('[data-chave]');
+    if (botao.dataset.acao === 'fechar') cartao.remove();
+    else tcCopiar(cartao.querySelector('input'));
+});
+
+function tcTrocarTela(lojaId) {
+    tcLojaId = lojaId;
+    tcLoja = null;
+    tcTela++;
+    $('#tc-clientes-view').style.display = lojaId === null ? 'block' : 'none';
+    $('#tc-loja-view').style.display = lojaId === null ? 'none' : 'block';
+}
+
+function loadTcloud() {
+    tcTrocarTela(null);
+    return tcCarregarClientes();
+}
+
+// --- Clientes ---
+
+async function tcCarregarClientes() {
+    const tela = tcTela;
+    try {
+        const d = await tcApi('/clientes');
+        if (tela !== tcTela) return;
+        tcClientes = d.clientes;
+        tcDesenharClientes();
+    } catch (e) {
+        if (tela === tcTela) showAlert('alert-tcloud', e.message, 'error');
+    }
+}
+
+function tcDesenharClientes() {
+    $('#tc-clientes').innerHTML = tcClientes.length ? tcClientes.map(c => `
+        <div class="card" data-cliente="${Number(c.id)}">
+            <h2><span class="tc-nome">${tcTxt(c.nome)}</span> ${c.ativo ? tcSelo('Ativo', 'liberada') : tcSelo('Bloqueado', 'confirmada')}</h2>
+            <button type="button" class="btn btn-sm ${c.ativo ? 'btn-secondary' : 'btn-success'}" data-acao="ativo-cliente">${c.ativo ? 'Bloquear cliente' : 'Desbloquear cliente'}</button>
+            <h3>Lojas</h3>
+            ${c.lojas.map(l => `<div class="tc-item">
+                <span class="tc-nome">${tcTxt(l.nome)} ${l.ativo ? '' : tcSelo('Bloqueada', 'confirmada')} ${tcAlertas(l)}</span>
+                <button type="button" class="btn btn-secondary btn-sm" data-acao="abrir-loja" data-id="${Number(l.id)}">Abrir</button>
+            </div>`).join('') || '<p class="tc-nota">Nenhuma loja.</p>'}
+            <form class="tc-linha" data-form="loja">
+                <input type="text" name="nome" placeholder="Nome da nova loja" aria-label="Nome da nova loja" autocomplete="off" required>
+                <button class="btn btn-primary btn-sm">Criar loja</button>
+            </form>
+            <h3>Usuários</h3>
+            ${c.usuarios.map(u => `<div class="tc-item">
+                <span class="tc-nome">${tcTxt(u.nome)}<br><span style="color:var(--muted); font-size:0.78rem;">${tcTxt(u.email)} · ${u.tem_senha ? 'senha definida' : 'sem senha'}</span></span>
+                <span class="tc-acoes">
+                    <button type="button" class="btn btn-secondary btn-sm" data-acao="convite" data-id="${Number(u.id)}">Link de senha</button>
+                    <button type="button" class="btn btn-danger btn-sm" data-acao="desativar" data-id="${Number(u.id)}" title="Desativar usuário">Desativar</button>
+                </span>
+            </div>`).join('') || '<p class="tc-nota">Nenhum usuário.</p>'}
+            <form class="tc-linha" data-form="usuario">
+                <input type="text" name="nome" placeholder="Nome" aria-label="Nome do usuário" autocomplete="off" required>
+                <input type="email" name="email" placeholder="E-mail" aria-label="E-mail do usuário" autocomplete="off" required>
+                <button class="btn btn-primary btn-sm">Criar usuário</button>
+            </form>
+        </div>`).join('') : '<div class="card empty-state">Nenhum cliente ainda. Crie o primeiro acima.</div>';
+}
+
+$('#tc-form-cliente').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const campo = $('#tc-cliente-nome');
+    tcExecutar(e.submitter, async () => {
+        await tcApi('/clientes', 'POST', { nome: campo.value });
+        campo.value = '';
+        toast('Cliente criado', 'success');
+        await tcCarregarClientes();
+    });
+});
+
+$('#tc-clientes').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const clienteId = Number(form.closest('[data-cliente]').dataset.cliente);
+    const loja = form.dataset.form === 'loja';
+    const corpo = Object.fromEntries(new FormData(form));
+    tcExecutar(e.submitter, async () => {
+        await tcApi(`/clientes/${clienteId}/${loja ? 'lojas' : 'usuarios'}`, 'POST', corpo);
+        toast(loja ? 'Loja criada' : 'Usuário criado', 'success');
+        await tcCarregarClientes();
+    });
+});
+
+$('#tc-clientes').addEventListener('click', (e) => {
+    const botao = e.target.closest('button[data-acao]');
+    if (!botao) return;
+    const clienteId = Number(botao.closest('[data-cliente]').dataset.cliente);
+    const cliente = tcClientes.find(c => c.id === clienteId);
+    const id = Number(botao.dataset.id);
+    if (botao.dataset.acao === 'abrir-loja') { tcAbrirLoja(id); return; }
+    if (botao.dataset.acao === 'ativo-cliente') {
+        if (cliente.ativo && !confirm(`Bloquear o cliente "${tcCurto(cliente.nome)}"? As lojas ficam sem consulta de preço.`)) return;
+        tcExecutar(botao, async () => {
+            await tcApi(`/clientes/${clienteId}`, 'PATCH', { ativo: !cliente.ativo });
+            toast(cliente.ativo ? 'Cliente bloqueado' : 'Cliente desbloqueado', 'success');
+            await tcCarregarClientes();
+        });
+        return;
+    }
+    const usuario = cliente.usuarios.find(u => u.id === id);
+    if (botao.dataset.acao === 'desativar') {
+        if (!confirm(`Desativar o usuário "${tcCurto(usuario.email)}"? A senha, os links de senha e as entradas em andamento deixam de valer; um link novo reativa. Programas já instalados continuam funcionando: para parar um, revogue-o na tela da loja.`)) return;
+        tcExecutar(botao, async () => {
+            await tcApi(`/usuarios/${id}/desativar`, 'POST');
+            tcFecharSegredo(`convite:${id}`);
+            toast('Usuário desativado', 'success');
+            await tcCarregarClientes();
+        });
+        return;
+    }
+    tcExecutar(botao, async () => {
+        const d = await tcApi(`/usuarios/${id}/convite`, 'POST');
+        // Mostra mesmo que a tela tenha mudado: o link não é mostrado de novo.
+        tcMostrarSegredo(`convite:${id}`, 'Link de senha',
+            `Para ${usuario.email} (cliente ${cliente.nome}) definir a senha. Vale ${d.expira_em_horas} horas.`,
+            d.link, 'O link aparece só agora. Envie para a pessoa que vai definir a senha: ele vale uma única vez.');
+    });
+});
+
+// --- Loja ---
+
+function tcAbrirLoja(lojaId) {
+    tcTrocarTela(lojaId);
+    // Nada da loja anterior fica na tela enquanto esta carrega.
+    $('#tc-loja-nome').textContent = 'Carregando...';
+    $('#tc-loja-selo').innerHTML = '';
+    $('#tc-loja-cliente').textContent = '';
+    $('#btn-tc-loja-ativo').style.display = 'none';
+    $('#tc-retida-aviso').style.display = 'none';
+    for (const id of ['#tc-total', '#tc-sem-foto', '#tc-versao-atual', '#tc-retida']) $(id).textContent = '—';
+    $('#tc-programas').innerHTML = '';
+    $('#tc-versoes').innerHTML = '';
+    $('#tc-recusadas').style.display = 'none';
+    $('#tc-busca').value = '';
+    $('#tc-horas').value = '';
+    $('#tc-produtos').innerHTML = tcLinhaVazia(6, 'Digite um código ou parte da descrição.');
+    $('#content').scrollTop = 0;
+    return tcCarregarLoja();
+}
+
+async function tcCarregarLoja() {
+    const tela = tcTela;
+    try {
+        const d = await tcApi(`/lojas/${tcLojaId}`);
+        if (tela !== tcTela) return;
+        tcLoja = d;
+        tcDesenharLoja();
+    } catch (e) {
+        if (tela !== tcTela) return;
+        if (!tcLoja) $('#tc-loja-nome').textContent = 'Não foi possível carregar a loja';
+        showAlert('alert-tc-loja', e.message, 'error');
+    }
+}
+
+function tcSituacao(versao, atual) {
+    if (versao.estado === 'aplicada') return tcSelo(versao.versao === atual ? 'Aplicada (atual)' : 'Aplicada', 'liberada');
+    if (versao.estado === 'retida') return tcSelo('Retida', 'pendente');
+    if (versao.estado === 'recusada') return tcSelo('Recusada', 'confirmada');
+    if (versao.estado === 'descartada') return '<span class="arte-tag">Descartada</span>';
+    return tcTxt(versao.estado);
+}
+
+function tcDesenharLoja() {
+    const { loja, programas, versoes, versao_atual, retida, total, sem_foto } = tcLoja;
+    const cliente = tcClientes.find(c => c.id === loja.cliente_id);
+    $('#tc-loja-nome').textContent = loja.nome;
+    $('#tc-loja-selo').innerHTML = (!loja.ativo ? tcSelo('Bloqueada', 'confirmada')
+        : (cliente && !cliente.ativo) ? tcSelo('Cliente bloqueado', 'confirmada') : tcSelo('Ativa', 'liberada'))
+        + ' ' + tcAlertas(loja);
+    $('#tc-loja-cliente').textContent = !cliente ? '' : `Cliente: ${cliente.nome}`
+        + (cliente.ativo ? '' : ' (bloqueado: todas as lojas estão sem consulta de preço)');
+    const botaoAtivo = $('#btn-tc-loja-ativo');
+    botaoAtivo.textContent = loja.ativo ? 'Bloquear loja' : 'Desbloquear loja';
+    botaoAtivo.className = `btn btn-sm ${loja.ativo ? 'btn-secondary' : 'btn-success'}`;
+    botaoAtivo.style.display = 'inline-flex';
+    $('#tc-total').textContent = tcNum(total);
+    $('#tc-sem-foto').textContent = tcNum(sem_foto);
+    $('#tc-versao-atual').textContent = versao_atual || '—';
+    $('#tc-retida').textContent = retida ?? '—';
+    $('#tc-retida-aviso').style.display = retida === null ? 'none' : 'block';
+    $('#tc-retida-aviso').textContent = retida === null ? ''
+        : `A versão ${retida} está retida: ela remove ou muda o preço de mais de 30% da tabela. Os preços anteriores continuam valendo até você confirmar ou descartar.`;
+    $('#tc-horas').value = loja.horas_sem_atualizar;
+
+    $('#tc-programas').innerHTML = programas.length ? programas.map(p => `<tr>
+        <td><div class="tc-livre">${tcTxt(p.maquina) || '—'}</div></td>
+        <td><div style="max-width:160px; overflow-wrap:anywhere;">${tcTxt(p.versao) || '—'}</div></td>
+        <td>${tcData(p.ultimo_sinal)}</td>
+        <td>${tcData(p.arquivo_modificado_em)}</td>
+        <td>${p.erro ? `<div class="tc-livre" style="color:var(--danger);">${tcTxt(p.erro)}</div>` : '—'}</td>
+        <td>${p.revogado ? '<span class="arte-tag">Revogado</span>' : `<button type="button" class="btn btn-danger btn-sm" data-id="${Number(p.id)}">Revogar</button>`}</td>
+    </tr>`).join('') : tcLinhaVazia(6, 'Nenhum programa instalado nesta loja.');
+
+    const botao = (acao, numero, classe, rotulo) => `<button type="button" class="btn ${classe} btn-sm" data-acao="${acao}" data-versao="${Number(numero)}">${rotulo}</button>`;
+    $('#tc-versoes').innerHTML = versoes.length ? versoes.map(v => {
+        let botoes = '';
+        if (v.estado === 'retida') botoes = botao('confirmar', v.versao, 'btn-success', 'Confirmar') + botao('descartar', v.versao, 'btn-danger', 'Descartar');
+        if (v.estado === 'aplicada' && v.versao !== versao_atual) botoes = botao('restaurar', v.versao, 'btn-secondary', 'Restaurar');
+        if (v.recusadas) botoes += botao('recusadas', v.versao, 'btn-secondary', 'Ver recusadas');
+        // A versão recusada é um envio que não virou tabela: não há contagens para mostrar.
+        const n = (valor) => v.estado === 'recusada' ? '—' : tcNum(valor);
+        return `<tr>
+            <td>${Number(v.versao)}</td>
+            <td>${tcData(v.criada_em)}</td>
+            <td>${tcSituacao(v, versao_atual)}</td>
+            <td>${n(v.total)}</td><td>${n(v.novos)}</td><td>${n(v.alterados)}</td><td>${n(v.removidos)}</td>
+            <td>${tcNum(v.recusadas)}</td>
+            <td><div class="tc-acoes">${botoes}</div></td>
+        </tr>`;
+    }).join('') : tcLinhaVazia(9, 'Nenhum arquivo recebido ainda.');
+    $('#tc-recusadas').style.display = 'none';
+}
+
+async function tcVerRecusadas(numero) {
+    const tela = tcTela;
+    const d = await tcApi(`/lojas/${tcLojaId}/versoes/${numero}/recusadas`);
+    if (tela !== tcTela) return;
+    const total = tcLoja.versoes.find(v => v.versao === numero)?.recusadas ?? d.recusadas.length;
+    $('#tc-recusadas-titulo').textContent = `Linhas recusadas no envio da versão ${numero}`;
+    $('#tc-recusadas-nota').textContent = `Mostrando ${tcNum(d.recusadas.length)} de ${tcNum(total)}. Num envio só de mudanças, são as linhas das mudanças, não do arquivo inteiro.`;
+    $('#tc-recusadas-linhas').innerHTML = d.recusadas.map(r => `<tr>
+        <td>${Number(r.linha)}</td>
+        <td><div class="tc-livre" style="font-family:monospace; font-size:0.78rem;">${tcTxt(r.conteudo)}</div></td>
+        <td><div class="tc-livre">${tcTxt(r.motivo)}</div></td>
+    </tr>`).join('') || tcLinhaVazia(3, 'Nenhuma linha guardada.');
+    $('#tc-recusadas').style.display = 'block';
+    $('#tc-recusadas').scrollIntoView({ block: 'nearest' });
+}
+
+$('#btn-tc-voltar').addEventListener('click', loadTcloud);
+
+$('#btn-tc-loja-ativo').addEventListener('click', (e) => {
+    const loja = tcLoja.loja;
+    if (loja.ativo && !confirm(`Bloquear a loja "${tcCurto(loja.nome)}"? A loja fica sem consulta de preço.`)) return;
+    tcExecutar(e.currentTarget, async () => {
+        await tcApi(`/lojas/${loja.id}`, 'PATCH', { ativo: !loja.ativo });
+        toast(loja.ativo ? 'Loja bloqueada' : 'Loja desbloqueada', 'success');
+        if (tcLojaId === loja.id) await tcCarregarLoja();
+    });
+});
+
+$('#tc-versoes').addEventListener('click', (e) => {
+    const botao = e.target.closest('button[data-acao]');
+    if (!botao) return;
+    const acao = botao.dataset.acao, numero = Number(botao.dataset.versao);
+    if (acao === 'recusadas') { tcExecutar(botao, () => tcVerRecusadas(numero)); return; }
+    const perguntas = {
+        confirmar: `Confirmar a versão ${numero}? Os preços dela passam a valer na loja.`,
+        descartar: `Descartar a versão ${numero}? Ela não será aplicada.`,
+        restaurar: `Restaurar a versão ${numero}? Os preços dela voltam a valer na loja.`
+            + (tcLoja.retida === null ? '' : ` A versão ${tcLoja.retida}, retida, será descartada.`),
+    };
+    if (!confirm(perguntas[acao])) return;
+    const lojaId = tcLojaId;
+    tcExecutar(botao, async () => {
+        try {
+            await tcApi(`/lojas/${lojaId}/versoes/${numero}/${acao}`, 'POST');
+            toast({ confirmar: 'Versão confirmada', descartar: 'Versão descartada', restaurar: 'Versão restaurada' }[acao], 'success');
+        } finally {
+            // Recarrega mesmo com erro: a loja pode ter mandado outro arquivo nesse meio tempo.
+            if (tcLojaId === lojaId) {
+                await tcCarregarLoja();
+                // Os preços podem ter mudado: refaz a busca que está na tela.
+                if ($('#tc-busca').value.trim()) $('#tc-form-busca').requestSubmit();
+            }
+        }
+    });
+});
+
+$('#tc-programas').addEventListener('click', (e) => {
+    const botao = e.target.closest('button[data-id]');
+    if (!botao) return;
+    const programa = tcLoja.programas.find(p => p.id === Number(botao.dataset.id));
+    if (!confirm(`Revogar o programa do computador "${tcCurto(programa.maquina)}"? Ele deixa de enviar preços; para voltar é preciso instalar de novo.`)) return;
+    const lojaId = tcLojaId;
+    tcExecutar(botao, async () => {
+        await tcApi(`/programas/${programa.id}/revogar`, 'POST');
+        toast('Programa revogado', 'success');
+        if (tcLojaId === lojaId) await tcCarregarLoja();
+    });
+});
+
+$('#tc-form-horas').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!tcLoja) return;
+    const valor = $('#tc-horas').value.trim();
+    if (!valor) { toast('Informe as horas (0 desliga).', 'error'); return; }
+    const lojaId = tcLojaId;
+    tcExecutar(e.submitter, async () => {
+        await tcApi(`/lojas/${lojaId}`, 'PATCH', { horas_sem_atualizar: Number(valor) });
+        toast('Prazo de aviso salvo', 'success');
+        if (tcLojaId === lojaId) await tcCarregarLoja();
+    });
+});
+
+$('#btn-tc-credencial').addEventListener('click', (e) => {
+    if (!tcLoja) return;
+    if (!confirm(`Gerar a credencial do terminal da loja "${tcCurto(tcLoja.loja.nome)}"? A anterior, se houver, deixa de funcionar nos terminais.`)) return;
+    const lojaId = tcLojaId, loja = tcLoja.loja;
+    const cliente = tcClientes.find(c => c.id === loja.cliente_id);
+    tcExecutar(e.currentTarget, async () => {
+        const d = await tcApi(`/lojas/${lojaId}/credencial-terminal`, 'POST');
+        // Mostra mesmo que a tela tenha mudado: a anterior já foi cancelada no servidor.
+        tcMostrarSegredo(`credencial:${lojaId}`, 'Credencial do terminal',
+            `Loja ${loja.nome}${cliente ? ` do cliente ${cliente.nome}` : ''}.`,
+            d.credencial, 'A credencial aparece só agora: copie antes de fechar. A anterior desta loja deixou de funcionar.');
+    });
+});
+
+$('#tc-form-busca').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const termo = $('#tc-busca').value.trim();
+    const tela = tcTela, busca = ++tcBusca;
+    if (!termo) { $('#tc-produtos').innerHTML = tcLinhaVazia(6, 'Digite um código ou parte da descrição.'); return; }
+    tcExecutar(e.submitter, async () => {
+        const d = await tcApi(`/lojas/${tcLojaId}/produtos?q=${encodeURIComponent(termo)}`);
+        if (tela !== tcTela || busca !== tcBusca) return;
+        $('#tc-produtos').innerHTML = d.produtos.map(p => `<tr>
+            <td style="font-family:monospace; font-size:0.8rem;">${tcTxt(p.codigo)}</td>
+            <td><div class="tc-livre">${tcTxt(p.descricao)}</div></td>
+            <td style="white-space:nowrap;">${tcReais(p.preco)}</td>
+            <td style="white-space:nowrap;">${tcReais(p.preco_promocional)}</td>
+            <td style="white-space:nowrap;">${tcReais(p.preco_clube)}</td>
+            <td>${tcData(p.atualizado_em)}</td>
+        </tr>`).join('') || tcLinhaVazia(6, 'Nenhum produto encontrado.');
+    });
+});
 
 // ===== Artes: sub-abas e gerador de prompt =====
 function mostrarArtesView(view) {

@@ -1117,3 +1117,26 @@ Pedido do usuário (com a imagem de referência da Nissin): na arte vertical, **
 
 **Sem caixa na arte (05/11/2026, pedido do usuário):** a arte vertical **não desenha mais a caixa branca do preço** — só reserva o espaço (a cena fica limpa nessa área; conferido por pixel que a região `VERT_PRECO_*` sai intacta, só com a vinheta das bordas). Quem desenha o cartão do preço é o **app**: no bloco `isVerticalArtLayout` de `PlayerActivity.kt` o container ganhou fundo branco arredondado (`roundedBg(Color.argb(242,255,255,255), 16f)`), elevação e padding 20/12 dp, do tamanho do conteúdo (1 a 3 faixas), centrado na área reservada; o texto continua na cor de destaque do produto. **Alteração só no código-fonte do mplayer, NÃO compilada nem publicada** (o repositório tem outras mudanças pendentes e só há JRE 8 aqui). O prompt manual (aba Artes) agora pede a área livre, sem caixa nem número. **Transição:** artes verticais geradas antes desta mudança têm a caixa desenhada na imagem; com o app novo ficaria um cartão dentro da caixa — regerar (`rm static/artes_geradas/<ean>_vertical.webp`). Com o app ANTIGO, arte nova (sem caixa) deixa o preço sem fundo e na posição antiga: só trocar tudo junto na publicação do app.
 **Atualização (05/11/2026): o app novo foi COMPILADO e instalado no ET45_Teste** (`./gradlew --offline assembleUnidasulDebug` com JDK 17 em `C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot`; sabores komprao/unidasul/modern compartilham o mesmo código; debug assinado com a `debug.keystore` desta máquina, a mesma do app que já estava instalado, então `adb install -r` atualiza sem apagar dados). Versão instalada: 1.1.77 (95), vinda da árvore de trabalho do mplayer (que tem outras mudanças pendentes não commitadas); a anterior era 1.1.71 (89). Conferido no aparelho: o cartão de preço (R$ 5,69 un) cai no canto inferior esquerdo da arte, dentro da área reservada, sem tapar o produto. Depois de atualizar o app, ele ressincroniza o conteúdo de espera ("Sincronizando conteúdos... 0 de 21") antes de aceitar leitura.
+
+## Mupa TCloud
+
+Preço de cada loja na nuvem: o programa da loja manda o arquivo do ERP, o terminal consulta por EAN. Especificação em `docs/superpowers/specs/2026-12-16-mupa-tcloud-design.md`; **contrato da API** (o que o programa da loja e o app seguem) em `docs/tcloud/contrato.md` — mudou `tcloud/api.py`, `prices.py` ou `pricefile.py`, atualize o contrato.
+
+**Peças:** pacote `tcloud/` (não importa `app.py`); `tcloud_server.py` = API `/tcloud/v1`, processo próprio (serviço `mupa-tcloud`, gunicorn em `127.0.0.1:5070`, atrás do Caddy); painel = blueprint `tcloud/panel.py` (`/admin/tcloud/*`, aba "TCloud"); avisos por WhatsApp = `tcloud/alerts.py`, na thread `_iniciar_agendador_tcloud` do `app.py`.
+
+**Avisos:** loja sem sinal (15 min), versão retida e arquivo parado; um por episódio, e o mesmo aviso nunca é tentado duas vezes em menos de 1 hora (tabela `alerta`). Nos primeiros 15 minutos do laço o "sem sinal" não é avaliado; data de arquivo mais de 1 dia no futuro é ignorada. Chave própria: `TCLOUD_AVISOS_ATIVO` (Config, default `'true'`; Configurações → Notificações → "Avisos do TCloud por WhatsApp"), independente de `WHATSAPP_ATIVO`. A aba TCloud destaca "Sem sinal" e "Arquivo parado" com as mesmas regras (`alerts.sinais`).
+
+**Usuários do cliente:** "Desativar" (aba TCloud) apaga a senha, os links de senha e as sessões de instalação abertas; um link novo reativa. Definir uma senha também encerra as sessões abertas. Programas já ativados são revogados à parte, na tela da loja.
+
+**Dados:** `instance/tcloud/controle.db` (clientes, lojas, usuários, credenciais e avisos já mandados) e `instance/tcloud/clientes/<id>.db` (preços, versões, linhas recusadas, histórico de 90 dias). Fora do git; fazer backup junto com o resto de `instance/`.
+
+**Testar:** `./venv/Scripts/python.exe -m unittest discover -s tests -t . -v` e, antes de commit que mexe em rota, `./venv/Scripts/python.exe scripts/auditoria_seguranca_rotas.py`.
+
+**Publicar** (push em `main` publica o Mupa Brain sozinho: só com autorização):
+1. Merge em `main` e push.
+2. No servidor, na primeira vez: **conferir antes que a porta 5070 está livre** (`ss -ltnp | grep 5070` sem resultado); copiar `deploy/mupa-tcloud.service` para `/etc/systemd/system/`, `systemctl daemon-reload` e `systemctl enable --now mupa-tcloud` (a auto-atualização só o reinicia depois, não o liga).
+3. Na unidade `produtos-imgs`: `Environment=TCLOUD_URL=https://tcloud.2-25-239-153.nip.io` (o mesmo host do bloco do Caddy), `systemctl daemon-reload` e só então `systemctl restart produtos-imgs` (sem o `daemon-reload` a variável não é lida). Esse endereço já é o padrão do link de senha; a variável é o lugar de trocar quando `tcloud.mupa.app` existir.
+4. Backup do `/etc/caddy/Caddyfile`, acrescentar `deploy/Caddyfile.tcloud`, `caddy validate --config /etc/caddy/Caddyfile` e só então `systemctl reload caddy` (atende ARGOS e CRM).
+5. Conferir `https://tcloud.2-25-239-153.nip.io/tcloud/v1/saude` → `{"ok":true}`.
+
+**Cuidados:** um worker só no gunicorn (o limite de tentativas fica em memória). Nenhum log de acesso pode gravar `?token=`: não ligar `--access-logfile` no gunicorn nem `log` nesse host do Caddy. **Pendente:** o log de acesso do próprio Mupa Brain (porta 5050) grava o `?token=` das imagens, e elas trafegam em HTTP sem cifra.

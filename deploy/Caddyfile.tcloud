@@ -1,0 +1,18 @@
+# Bloco a ACRESCENTAR ao /etc/caddy/Caddyfile do servidor (que também atende ARGOS e CRM): não
+# substitua o arquivo. Fazer backup, acrescentar, `caddy validate --config /etc/caddy/Caddyfile`
+# e só então `systemctl reload caddy`. `seguranca` é um trecho definido nesse arquivo.
+# Sem a diretiva `log` neste host: o link de senha leva ?token= no endereço.
+# O nome nip.io já dá HTTPS sem esperar DNS; trocar por tcloud.mupa.app quando o registro existir
+# (e junto a TCLOUD_URL da unidade produtos-imgs).
+tcloud.2-25-239-153.nip.io {
+	import seguranca
+	request_body {
+		max_size 55MB
+	}
+	handle /tcloud/* {
+		reverse_proxy 127.0.0.1:5070
+	}
+	handle {
+		respond 404
+	}
+}

@@ -1,0 +1,27 @@
+# API das lojas do Mupa TCloud (/tcloud/v1), atrás do Caddy (ver Caddyfile.tcloud).
+# Instalar: copiar para /etc/systemd/system/ e `systemctl enable --now mupa-tcloud`.
+# A atualização automática do Mupa Brain só REINICIA este serviço (try-restart); quem o liga a
+# primeira vez é uma pessoa. Mudança neste arquivo também precisa ser copiada à mão.
+[Unit]
+Description=Mupa TCloud - API das lojas
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/produtos-imgs
+# Um worker só: o limite de tentativas por IP fica na memória do processo.
+# Sem --access-logfile: os endereços levam ?token= (link de senha) e não podem ir para log.
+ExecStart=/opt/produtos-imgs/venv/bin/python -m gunicorn --workers 1 --threads 16 --timeout 120 --bind 127.0.0.1:5070 tcloud_server:app
+Restart=always
+RestartSec=5
+# Teto de memória: a API divide o servidor com o Mupa Brain e um envio grande gasta centenas de MB
+# (a API processa no máximo dois ao mesmo tempo).
+MemoryMax=1536M
+# Endereço do Mupa Brain nas URLs de foto e arte.
+Environment=TCLOUD_IMAGENS_BASE=http://2.25.239.153:5050
+# O segredo JWT é o do Mupa Brain (instance/jwt_secret.key). Se a unidade produtos-imgs definir
+# JWT_SECRET_KEY, repita o mesmo valor aqui, senão as imagens recusam os tokens do TCloud.
+StandardOutput=append:/opt/produtos-imgs/logs/tcloud.log
+StandardError=append:/opt/produtos-imgs/logs/tcloud.log
+
+[Install]
+WantedBy=multi-user.target
